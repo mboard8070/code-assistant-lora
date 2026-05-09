@@ -1,0 +1,23 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Local data can include private code snippets.
+data/raw/*.jsonl
+data/processed/*.jsonl
+data/eval/*.jsonl
+data/curated/*.local.jsonl
+
+# Secrets and local config.
+.env
+.env.*
+!.env.example
+
+# Model outputs/checkpoints.
+outputs/
+checkpoints/
+wandb/
+runs/

@@ -1,0 +1,7 @@
+{
+  "source_repo": "/home/mboard76/nvidia-workbench/terminal-llm",
+  "include_extensions": [".py", ".ts", ".tsx", ".md", ".toml", ".json"],
+  "max_file_bytes": 120000,
+  "eval_ratio": 0.1,
+  "seed": 7
+}
