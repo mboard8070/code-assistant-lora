@@ -9,11 +9,15 @@ dependencies = [
     "peft>=0.7.0",
     "accelerate>=0.25.0",
     "safetensors>=0.4.0",
-    "torch>=2.0.0",
     "tqdm>=4.66.0",
 ]
 
 [project.optional-dependencies]
+spark = [
+    "torch>=2.11.0",
+    "torchvision>=0.26.0",
+    "torchaudio>=2.11.0",
+]
 qlora = [
     "bitsandbytes>=0.41.0",
 ]

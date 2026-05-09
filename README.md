@@ -28,10 +28,31 @@ python -m code_assistant_lora.build_sft data/curated/examples.jsonl --train data
 
 4. Train a LoRA with a code-capable base model using PyTorch, Transformers, PEFT, Accelerate, and optionally bitsandbytes for QLoRA.
 
+## Spark Setup
+
+DGX Spark runs CUDA 13, so do not rely on a generic PyTorch install. Use the Spark-specific environment script:
+
+```bash
+scripts/setup_spark_env.sh
+```
+
+This creates `.venv-spark`, installs the project with the `spark`, `qlora`, and `dev` extras, and verifies that PyTorch can see the GB10 GPU.
+
+To run tools from that environment:
+
+```bash
+source .venv-spark/bin/activate
+python -m code_assistant_lora.build_sft data/curated/python_style_round_001.jsonl \
+  --train data/processed/python_train.jsonl \
+  --eval data/eval/python_eval.jsonl
+```
+
 ## Repo Layout
 
 ```text
 code-assistant-lora/
+  scripts/
+    setup_spark_env.sh
   configs/
     dataset.example.json
   data/
