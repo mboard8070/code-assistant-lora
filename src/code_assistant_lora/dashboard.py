@@ -44,7 +44,8 @@ This dashboard shows the LoRA process as a sequence:
 1. Curate task-shaped examples.
 2. Convert them into chat-style SFT records.
 3. Verify the Spark CUDA 13 training environment.
-4. Launch QLoRA/LoRA training with the selected base model.
+4. Train a correctness-first 31B coding adapter.
+5. Use a separate verifier model plus tests to review proposed code.
 
 Current curated files: **{len(rows)}**
 Current curated examples: **{total}**
@@ -158,9 +159,13 @@ def pipeline_markdown() -> str:
 | Curate | Capture preferred coding behavior as task-shaped examples | `data/curated/*.jsonl` |
 | Build SFT | Convert examples into chat messages | `data/processed/*_train.jsonl`, `data/eval/*_eval.jsonl` |
 | Verify Spark | Confirm PyTorch CUDA 13 sees the GB10 GPU | `.venv-spark` |
-| Train Adapter | Train small LoRA/QLoRA weights on top of a base model | `outputs/...` |
-| Evaluate | Compare base model vs adapter on repo-style prompts | eval prompts and pass/fail notes |
-| Serve | Load the base model plus adapter in an inference stack | vLLM/Transformers route |
+| Train Adapter | Train LoRA/QLoRA weights on top of Gemma 4 31B | `outputs/...` |
+| Verify | Use tests plus a separate verifier model to review changes | pass/fail evidence and review notes |
+| Serve | Use the coding model as one component in an orchestration process | coding route plus verification route |
+
+### Correctness First
+
+The 31B coding model is the baseline because the goal is correct code. Speed optimizations are useful only when they do not materially reduce implementation accuracy. The assistant should be orchestrated with retrieval, tool use, tests, and a verifier model rather than trusted as a standalone generator.
 """
 
 
@@ -206,7 +211,11 @@ def create_app() -> gr.Blocks:
                 )
 
             with gr.Tab("Training Plan"):
-                base_model = gr.Textbox(value="google/gemma-4-E4B-it", label="Base Model")
+                gr.Markdown(
+                    "The baseline coding model is `google/gemma-4-31B-it`. "
+                    "Use smaller models only for experiments or helper tasks."
+                )
+                base_model = gr.Textbox(value="google/gemma-4-31B-it", label="Base Model")
                 train_file = gr.Textbox(
                     value="data/processed/python_style_round_001_train.jsonl",
                     label="Train JSONL",

@@ -28,6 +28,27 @@ python -m code_assistant_lora.build_sft data/curated/examples.jsonl --train data
 
 4. Train a LoRA with a code-capable base model using PyTorch, Transformers, PEFT, Accelerate, and optionally bitsandbytes for QLoRA.
 
+## Project Plan
+
+The priority is **correct code**, not just a fast model that sounds right. This project should treat the code model as one component in a larger orchestration process.
+
+Initial model direction:
+
+- Coding model: `google/gemma-4-31B-it`
+- Adapter goal: teach repo-specific coding style, conventions, naming, structure, and review behavior
+- Verification model: a separate model or route that reviews proposed changes for correctness, missing tests, broken assumptions, and regressions
+- Grounding: repo retrieval, direct file context, tool use, and test execution remain part of the workflow
+
+The intended loop:
+
+1. Retrieve relevant files, docs, and tests.
+2. Ask the 31B coding model to propose the implementation.
+3. Run formatters, type checks, unit tests, and targeted validation.
+4. Ask a verifier model to review the patch and test evidence.
+5. Revise until the implementation and verification both pass.
+
+Speed optimizations are acceptable only when they do not materially reduce code accuracy. For now, keep the 31B model as the baseline coding model and use smaller models only for experiments, triage, or helper tasks.
+
 ## Spark Setup
 
 DGX Spark runs CUDA 13, so do not rely on a generic PyTorch install. Use the Spark-specific environment script:
