@@ -47,12 +47,31 @@ python -m code_assistant_lora.build_sft data/curated/python_style_round_001.json
   --eval data/eval/python_eval.jsonl
 ```
 
+## Training Dashboard
+
+The Gradio dashboard presents the training process as a demo-friendly workflow: curated data, train/eval split generation, Spark environment checks, and the training command.
+
+Install dashboard dependencies into the Spark environment:
+
+```bash
+.venv-spark/bin/python -m pip install -e ".[dashboard]"
+```
+
+Start the dashboard:
+
+```bash
+scripts/start_dashboard.sh
+```
+
+Open `http://localhost:7860`.
+
 ## Repo Layout
 
 ```text
 code-assistant-lora/
   scripts/
     setup_spark_env.sh
+    start_dashboard.sh
   configs/
     dataset.example.json
   data/
