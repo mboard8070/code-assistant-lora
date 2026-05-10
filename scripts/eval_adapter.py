@@ -51,14 +51,29 @@ def load_model(base_model: str, adapter: str | None, qlora: bool):
     return tokenizer, model
 
 
-def score_text(text: str, must_include: list[str], must_not_include: list[str]) -> tuple[bool, list[str]]:
-    lowered = text.lower()
+def normalize_for_match(text: str) -> str:
+    return " ".join(text.lower().replace("-", " ").split())
+
+
+def contains_phrase(text: str, phrase: str) -> bool:
+    return normalize_for_match(phrase) in normalize_for_match(text)
+
+
+def score_text(
+    text: str,
+    must_include: list[str],
+    must_not_include: list[str],
+    must_include_any: list[list[str]] | None = None,
+) -> tuple[bool, list[str]]:
     failures = []
     for phrase in must_include:
-        if phrase.lower() not in lowered:
+        if not contains_phrase(text, phrase):
             failures.append(f"missing: {phrase}")
+    for phrases in must_include_any or []:
+        if not any(contains_phrase(text, phrase) for phrase in phrases):
+            failures.append(f"missing any: {' | '.join(phrases)}")
     for phrase in must_not_include:
-        if phrase.lower() in lowered:
+        if contains_phrase(text, phrase):
             failures.append(f"forbidden: {phrase}")
     return not failures, failures
 
@@ -95,6 +110,7 @@ def main() -> None:
                 text,
                 record.get("must_include", []),
                 record.get("must_not_include", []),
+                record.get("must_include_any", []),
             )
             passed += int(ok)
             result = {
