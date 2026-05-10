@@ -14,6 +14,9 @@ from tqdm.auto import tqdm
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, get_cosine_schedule_with_warmup
 
 
+DEFAULT_LORA_TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+
+
 @dataclass
 class SftExample:
     input_ids: list[int]
@@ -81,6 +84,13 @@ def collate_batch(examples: list[SftExample], pad_token_id: int) -> dict[str, to
     }
 
 
+def infer_lora_targets(model) -> list[str]:
+    module_class_names = {module.__class__.__name__ for module in model.modules()}
+    if "Gemma4ClippableLinear" in module_class_names:
+        return ["linear"]
+    return DEFAULT_LORA_TARGETS
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train a QLoRA adapter for the code assistant.")
     parser.add_argument("--model", default="google/gemma-4-31B-it")
@@ -97,6 +107,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--lora-rank", type=int, default=16)
     parser.add_argument("--lora-alpha", type=int, default=32)
     parser.add_argument("--lora-dropout", type=float, default=0.05)
+    parser.add_argument("--target-modules", nargs="+", default=None)
     parser.add_argument("--save-every", type=int, default=25)
     parser.add_argument("--no-qlora", action="store_true")
     return parser.parse_args()
@@ -136,7 +147,7 @@ def main() -> None:
         lora_dropout=args.lora_dropout,
         bias="none",
         task_type="CAUSAL_LM",
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+        target_modules=args.target_modules or infer_lora_targets(model),
     )
     model = get_peft_model(model, lora_config)
     model.print_trainable_parameters()
