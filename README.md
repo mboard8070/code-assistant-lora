@@ -77,6 +77,17 @@ Target loop:
 
 This keeps broad reasoning in the larger model while using smaller LoRAs for cheap, opinionated language-specific review.
 
+Problems this architecture is meant to solve:
+
+- Stale repo knowledge: retrieval supplies current files, docs, tests, and APIs instead of relying on training memory.
+- Cross-language mistakes: specialists can review the parts they understand best while the general model keeps the full task in view.
+- Generic coding advice: LoRA-trained specialists can enforce local conventions such as typed API clients, startup config validation, RLS wording, and Docker secret handling.
+- Silent regressions: automated checks and verifier review make tests, type errors, and missing coverage part of the loop.
+- Overloaded context windows: routing lets each specialist inspect a small, relevant slice instead of forcing one model to carry every file and convention.
+- Slow all-purpose review: small specialists can give fast narrow feedback before the expensive general model revises the patch.
+- Conflicting recommendations: the general coding model remains responsible for integrating specialist feedback and resolving tradeoffs.
+- Overfitting one model to every domain: language-specific adapters can be trained on cleaner, narrower data without making the main coding model brittle.
+
 ## Spark Setup
 
 DGX Spark runs CUDA 13, so do not rely on a generic PyTorch install. Use the Spark-specific environment script:
