@@ -49,6 +49,34 @@ The intended loop:
 
 Speed optimizations are acceptable only when they do not materially reduce code accuracy. For now, keep the 31B model as the baseline coding model and use smaller models only for experiments, triage, or helper tasks.
 
+Planned fast-agent architecture:
+
+```text
+router -> retriever -> planner -> patcher -> language specialists -> tests -> verifier
+```
+
+The general coding model remains the main patch author. It should understand the request, use retrieved repo context, plan the change, write the first patch, and integrate feedback. Smaller specialist models can be trained and routed by language or responsibility:
+
+- Python/backend specialist: env boundaries, service structure, tests, error handling.
+- TypeScript/React specialist: components, hooks, typed API clients, UI state boundaries.
+- SQL/Supabase specialist: schema wording, Postgres behavior, RLS, data-access boundaries.
+- Docker/CI specialist: runtime environment, secrets, build/test/deploy checks.
+- Test specialist: missing coverage, failure reproduction, targeted test plans.
+
+Specialists should be fast reviewers and patch advisors, not final authorities. The orchestrator should send them the task, retrieved context, and current diff, then ask narrow questions such as "does this React hook/API-client boundary match repo style?" or "are Docker secrets handled safely?" The general coding model resolves conflicting advice and applies revisions.
+
+Target loop:
+
+1. Route the task by touched files, language, and risk.
+2. Retrieve current files, docs, tests, and conventions.
+3. Let the 31B coding model produce a candidate patch.
+4. Send the diff and evidence to the relevant specialist model or models.
+5. Apply specialist feedback through the general model.
+6. Run automated checks.
+7. Have the verifier review the final diff, test output, and remaining risk.
+
+This keeps broad reasoning in the larger model while using smaller LoRAs for cheap, opinionated language-specific review.
+
 ## Spark Setup
 
 DGX Spark runs CUDA 13, so do not rely on a generic PyTorch install. Use the Spark-specific environment script:
