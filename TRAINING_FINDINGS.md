@@ -4,13 +4,241 @@ This file records the practical findings from the Gemma 4 31B coding-assistant L
 
 ## Current Best Adapter
 
-As of 2026-05-11, the best behavior result is:
+As of 2026-05-12 after run016 balanced promotion training, the best behavior result is:
+
+```text
+outputs/gemma-4-31b-code-style-lora-run-016-balanced-promotion-360step/checkpoint-360
+```
+
+Repaired-evaluator behavior score:
+
+```text
+25/26 across the 26-case behavior gate, no degenerate outputs
+```
+
+Run 016 checkpoint 360 should be treated as the current best controlled-test candidate, not as final. It improved over run 011 by preserving all main gate and gate 3 behavior while fixing the package Markdown workflow gap. The only remaining behavior-gate miss is `python-settings-startup-boundary`, where the response did not explicitly mention `SUPABASE_SERVICE_ROLE_KEY`, `service role key`, or required Supabase configuration.
+
+Run 016 was continued from run011 checkpoint 325:
+
+```text
+resume adapter: outputs/gemma-4-31b-code-style-lora-run-011-balanced-repair-325step/checkpoint-325
+output: outputs/gemma-4-31b-code-style-lora-run-016-balanced-promotion-360step
+train: data/repair/run016_balanced_promotion_train.jsonl
+eval: data/repair/run016_balanced_promotion_eval.jsonl
+initial step: 325
+max step: 360
+save every: 5
+training eval_loss at step 360: 1.210653486661613
+behavior gate output: logs/gates-run016-360/
+adapter placement: language_model 820, vision_tower 0, audio_tower 0, multi_modal_projector 0
+```
+
+Expanded 26-case gate note:
+
+```text
+outputs/gemma-4-31b-code-style-lora-run-011-balanced-repair-325step
+expanded 26-case suite before semantic repair 002: 18/26
+expanded 26-case suite after semantic repair 002: 23/26
+
+outputs/gemma-4-31b-code-style-lora-run-014-md-stronger-repair-325step
+checkpoint-305: 11/26
+checkpoint-320: 18/26
+checkpoint-325: 18/26
+```
+
+Run 014 branched from run 006 and used stronger Markdown-context repair data. It passes the main Markdown-context gate, but does not beat run 011 on the expanded 26-case suite. Run 011 preserves more frontend/backend integrated behavior, while run 014 improves the main Markdown-context behavior but still misses package Markdown wording plus React/TypeScript/service-boundary phrases. Treat run014 checkpoints 320/325 as tied experimental candidates, not a new best.
+
+Semantic gate repair 002 changed the comparison:
+
+```text
+run011-325: 23/26
+run014-320: 21/26
+run014-325: 21/26
+run015-330: 23/26
+run015-335: 19/26
+run015-340: 17/26
+run016-360: 25/26
+```
+
+The earlier `18/26` plateau was partly an evaluator artifact. The patched gates now accept behaviorally equivalent answers such as `components/hooks` for React context, current Markdown/source-of-truth wording for repo docs, and schema/modeling/database alternatives for Supabase SQL. The new saved rescore summary is `logs/rescore-eval-repair-002-summary.md`.
+
+Run 015 promotion repair setup:
+
+```text
+data/repair/run015_promotion_repair_train.jsonl: 18 examples
+data/repair/run015_promotion_repair_eval.jsonl: 6 examples
+outputs/gemma-4-31b-code-style-lora-run-015-promotion-repair-340step
+checkpoint-330: 18/26
+checkpoint-335: 16/26
+checkpoint-340: 15/26
+```
+
+The run015 data is based on direct inspection of failed outputs from `logs/gates-run011-325-expanded26/`, `logs/gates-run014-320/`, and `logs/gates-run014-325/`. The important finding is that run011 is the better base because it preserves integrated backend/frontend behavior, while run014 contributes the missing Markdown-context wording. The run015 repair set targets only the shared gaps: current Markdown as repo context, package Markdown paths, `require_env`/typed settings, React TypeScript API-client wording, Supabase RLS/Postgres wording, Docker `.env.example` and `Do not`/`Never` wording, orchestration retrieval wording, and clean-code `too many jobs`/`multiple responsibilities` review phrasing.
+
+Run 015 should not be promoted. Checkpoint 330 only tied the current best at `18/26`; checkpoint 335 and checkpoint 340 regressed. It fixed some isolated wording such as `supabase-security-integrated` at checkpoint 330, but did not solve the Markdown package gate and continued to miss the same top-level React, orchestration, and settings words. This suggests the remaining failures are too entangled for another same-shape repair dataset; improve either the gate scoring or the training objective before running another broad repair.
+
+After semantic gate repair 002, run015 checkpoint 330 also scores `23/26`, but it should still not replace run011 as the default candidate because later run015 checkpoints regressed and checkpoint 330 trades off a frontend integrated hidden-state phrase. It is useful as evidence, not a clear promotion.
+
+Run 016 balanced data setup:
+
+```text
+data/repair/run016_balanced_promotion_train.jsonl: 54 examples
+data/repair/run016_balanced_promotion_eval.jsonl: 16 examples
+```
+
+Run 016 data combines the stronger preservation base from run014 with run015's targeted promotion examples. This addresses the previous issue where a 18-example repair set was too small to preserve Docker, Supabase/RLS, React/TypeScript, orchestration, LoRA/RAG, clean-code review, and Markdown context behaviors at the same time.
+
+Run 016 result:
+
+```text
+checkpoint-360: 25/26
+main gate: 8/8
+gate 2: 7/8
+gate 3: 10/10
+```
+
+Run 016 should replace run011 as the default candidate for controlled testing. The next repair should be narrow and should target the remaining `python-settings-startup-boundary` service-role wording without disrupting the package Markdown and integrated gate 3 wins.
+
+Run 017 service-role startup repair:
+
+```text
+data/repair/run017_service_role_startup_train.jsonl: 16 examples
+data/repair/run017_service_role_startup_eval.jsonl: 6 examples
+resume adapter: outputs/gemma-4-31b-code-style-lora-run-016-balanced-promotion-360step/checkpoint-360
+output: outputs/gemma-4-31b-code-style-lora-run-017-service-role-startup-375step
+initial step: 360
+max step: 375
+save every: 5
+training eval_loss at step 375: 1.278177132209142
+adapter placement at checkpoints 365/370/375: language_model 820, vision_tower 0, audio_tower 0, multi_modal_projector 0
+```
+
+Run 017 should not be promoted. It was a deliberately narrow repair for the remaining service-role startup wording, but the small targeted dataset overfit and regressed preservation behavior:
+
+```text
+checkpoint-365: 23/26
+checkpoint-370: 23/26
+checkpoint-375: 19/26
+```
+
+Checkpoints 365 and 370 fixed `python-settings-startup-boundary`, but each lost three integrated or preservation cases. Checkpoint 375 regressed further and also lost the startup wording again. Keep run016 checkpoint 360 as the current best. The next attempt should branch from run016 checkpoint 360, use a much larger preservation ratio, and save every step over a shorter 2-5 step window to catch a minimal service-role wording nudge before integrated behavior drifts.
+
+Run 018 micro service-role repair:
+
+```text
+data/repair/run018_micro_service_role_train.jsonl: 58 examples
+data/repair/run018_micro_service_role_eval.jsonl: 18 examples
+resume adapter: outputs/gemma-4-31b-code-style-lora-run-016-balanced-promotion-360step/checkpoint-360
+output: outputs/gemma-4-31b-code-style-lora-run-018-micro-service-role-365step
+initial step: 360
+max step: 365
+save every: 1
+training eval_loss at step 365: 1.0117130705879793
+adapter placement at checkpoints 361/362/363/364/365: language_model 820, vision_tower 0, audio_tower 0, multi_modal_projector 0
+```
+
+Run 018 should not be promoted. It used run016's 54-example balanced preservation set plus four targeted service-role startup examples, then saved every step. The earliest checkpoint preserved run016 behavior but did not fix the remaining miss; later checkpoints immediately regressed:
+
+```text
+checkpoint-361: 25/26
+checkpoint-362: 22/26
+checkpoint-363: 19/26
+```
+
+The sweep stopped after checkpoint 363 because the target `python-settings-startup-boundary` still missed explicit `SUPABASE_SERVICE_ROLE_KEY` / service role key wording and preservation was already degrading. Keep run016 checkpoint 360 as the current best. The next repair should not be another same-shape continuation; use either inference-time steering for this wording, a lower learning-rate/shorter optimizer continuation if supported, or evaluator/semantic scoring improvements before more LoRA steps.
+
+Previous baseline for comparison:
 
 ```text
 outputs/gemma-4-31b-code-style-lora-run-006-focused-lang-r64-a128-300step
+13/24 after evaluator repair, no degenerate outputs
 ```
 
-Run 006 behavior eval:
+Rejected later candidate:
+
+```text
+outputs/gemma-4-31b-code-style-lora-run-013-md-context-repair-315step
+checkpoint-305: 10/26
+checkpoint-310: 9/26
+checkpoint-315: 10/26
+```
+
+Run 013 added Markdown-context training and expanded gate 3 with Markdown checks, but did not beat run 011 and should not be promoted.
+
+## 2026-05-11 Repair Summary
+
+Evaluator repairs:
+
+- `must_not_include` now uses negation-aware forbidden phrase checks.
+- Punctuation-aware matching prevents forbidden phrases at sentence boundaries from slipping through.
+- `commit .env` no longer falsely fails `Commit .env.example`.
+- `SUPABASE_SERVICE_ROLE_KEY =` no longer falsely fails `require_env("SUPABASE_SERVICE_ROLE_KEY")`.
+- Degenerate output detection remains mandatory.
+- Added focused tests in `tests/test_eval_adapter.py`; latest focused result was `4 passed`.
+
+Important rescored results:
+
+```text
+run006:     13/24, degenerate=0
+run010:      9/24, degenerate=6
+run011-305:  9/24, degenerate=0
+run011-325: 18/24, degenerate=0
+run011-325 expanded gate: 18/26
+run011-325 semantic repair 002: 23/26
+run013-305: 10/26
+run013-310:  9/26
+run013-315: 10/26
+run014-305: 11/26
+run014-320: 18/26
+run014-325: 18/26
+run015-330: 18/26
+run015-335: 16/26
+run015-340: 15/26
+run015-330 semantic repair 002: 23/26
+run015-335 semantic repair 002: 19/26
+run015-340 semantic repair 002: 17/26
+```
+
+Relevant saved outputs:
+
+```text
+logs/rescore-eval-repair-001/
+logs/rescore-eval-repair-002-summary.md
+logs/gates-run011-325-expanded26/
+logs/gates-run013-305/
+logs/gates-run013-310/
+logs/gates-run013-315/
+logs/gates-run014-305/
+logs/gates-run014-320/
+logs/gates-run014-325/
+logs/gates-run015-330/
+logs/gates-run015-335/
+logs/gates-run015-340/
+```
+
+Adapter placement checks:
+
+```text
+run006: language_model 820, vision_tower 0, audio_tower 0, multi_modal_projector 0
+run011: language_model 820, vision_tower 0, audio_tower 0, multi_modal_projector 0
+run013 checkpoints 305/310/315: language_model 820, vision_tower 0, audio_tower 0, multi_modal_projector 0
+run014 checkpoints 305/320/325: language_model 820, vision_tower 0, audio_tower 0, multi_modal_projector 0
+run015 checkpoints 330/335/340: language_model 820, vision_tower 0, audio_tower 0, multi_modal_projector 0
+```
+
+Markdown behavior finding:
+
+- Yes, Markdown behavior can be tuned.
+- Treat Markdown as current repo context: `AGENTS.md`, `README.md`, `CONTRIBUTING.md`, `ARCHITECTURE.md`, package README files, and nearby docs.
+- Fine-tuning should teach the model to read/use/cite Markdown paths and prefer current repo docs over prior training.
+- Run 013's Markdown repair was too small and regressed other behavior, so the next Markdown repair should branch from run 006 with a stronger Markdown curriculum plus the same preservation examples.
+- Run 014 improved the Markdown-context gate but still missed the package Markdown gate wording (`current docs`, `current Markdown`, or `repo context`) and did not improve the total gate score.
+
+The offline coding-assistant article reinforced runtime behavior that should appear in prompts/training examples: read existing files before changing code, use explicit paths, write/run tests, keep changes minimal, and explain uncertainty. Do not over-index the adapter on RAG terminology when the desired behavior is simply using `.md` files as repo context.
+
+## Original Run 006 Behavior Eval
+
+Run 006 behavior eval before the evaluator repair:
 
 ```text
 Passed 6/8 evals
@@ -344,3 +572,118 @@ When an eval fails:
 2. Decide whether the behavior is wrong or the wording missed the scoring phrase.
 3. Add repair data only for the real gap.
 4. Avoid training so long that the repair data overwrites other behaviors.
+
+## Run 019 Result
+
+Run 019 changed the training mechanics from accumulated optimizer steps to substep optimizer steps.
+
+Mechanics:
+
+- Added `--optimizer-step-mode substep` to `scripts/train_lora.py`.
+- In substep mode, each microbatch runs its own optimizer step instead of accumulating eight microbatches first.
+- Default substep LR scale is `1 / grad_accum`, so `2e-4` with `grad_accum=8` becomes an effective LR of `2.5e-5`.
+- Added deterministic `--seed` plumbing and recorded optimizer mechanics in `metrics.json`.
+
+Output:
+
+```text
+outputs/gemma-4-31b-code-style-lora-run-019-substep-service-role-365step
+```
+
+Branch point:
+
+```text
+outputs/gemma-4-31b-code-style-lora-run-016-balanced-promotion-360step/checkpoint-360
+```
+
+Behavior results:
+
+- `checkpoint-361`: `25/26`; preserved the old best score, but still missed `python-settings-startup-boundary`.
+- `checkpoint-362`: `23/26`; fixed `python-settings-startup-boundary`, but regressed preservation.
+- `checkpoint-363`: `22/26`; continued drifting.
+
+Interpretation:
+
+- Substep optimization can move the missing service-role startup behavior.
+- The default substep scale is too aggressive for this repair: the target appears, but only after unrelated behavior has already regressed.
+- Do not promote run 019.
+
+## Run 020 Result
+
+Run 020 kept the same data and branch point as run 019, but reduced the substep LR scale by 4x.
+
+Mechanics:
+
+```text
+--optimizer-step-mode substep
+--substep-lr-scale 0.03125
+--learning-rate 2e-4
+--grad-accum 8
+effective LR: 6.25e-6
+```
+
+Output:
+
+```text
+outputs/gemma-4-31b-code-style-lora-run-020-substep-lr32-service-role-368step
+```
+
+Adapter placement:
+
+- `checkpoint-361` through `checkpoint-368` all had 820 LoRA tensors.
+- All 820 tensors were under `language_model`.
+- No tensors landed under `vision_tower`, `audio_tower`, or `multi_modal_projector`.
+
+Behavior results:
+
+- `checkpoint-362`: `23/26`; target still missed; failed `orchestration-correctness` and `backend-service-integrated`.
+- `checkpoint-364`: `24/26`; target fixed; failed `sql-supabase-wording` and `backend-service-integrated`.
+- `checkpoint-365`: `21/26`; target lost and multiple regressions appeared.
+- `checkpoint-366`: `24/26`; target fixed; failed `orchestration-correctness` and `backend-service-integrated`.
+
+Interpretation:
+
+- Lower substep LR delayed the target movement and reduced damage versus run 019, but still did not beat run 016.
+- The best run 020 checkpoints fixed the service-role target only by trading away two previously passing behaviors.
+- Do not promote run 020.
+- Next pass should be more conservative again: smaller substep LR and a longer checkpoint window, or a targeted data rebalance before more optimizer changes.
+
+## Python Reviewer Run 001 Result
+
+This run trained a Python-specific reviewer LoRA on `google/gemma-4-E4B-it`.
+
+Output:
+
+```text
+outputs/gemma-4-e4b-python-reviewer-lora-run-001-100step
+```
+
+Eval set:
+
+```text
+data/reviewer_eval/python-reviewer_eval.jsonl
+```
+
+Structured reviewer eval results:
+
+| Candidate | Passed | Score | Notes |
+| --- | ---: | ---: | --- |
+| Base E4B, no adapter | 0/24 | 0.0% | all responses failed JSON parsing |
+| checkpoint-20 | 22/24 | 91.7% | two `revise` cases escalated to `block` |
+| checkpoint-40 | 24/24 | 100.0% | matched expected verdict distribution |
+| checkpoint-70 | 24/24 | 100.0% | matched expected verdict distribution |
+| checkpoint-100 | 24/24 | 100.0% | matched expected verdict distribution |
+
+Interpretation:
+
+- The vanilla E4B model produced reviewer-like prose, but ignored the machine-readable JSON contract.
+- The LoRA mainly improved structured reviewer behavior: valid JSON, required keys, calibrated verdicts, and concise findings.
+- Since the held-out eval is generated from the same data family as training, do not assume `checkpoint-100` is best just because it is latest.
+- Promote `checkpoint-40` or `checkpoint-70` only after adversarial/manual reviewer eval.
+
+Artifacts:
+
+```text
+logs/reviewer-evals-run001/summary.md
+logs/reviewer-evals-run001/python-reviewer-run001-score-chart.svg
+```

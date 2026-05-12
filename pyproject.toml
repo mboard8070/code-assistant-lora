@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "code-assistant-lora"
 version = "0.1.0"
@@ -33,6 +37,12 @@ dev = [
 scan-repo = "code_assistant_lora.scan_repo:main"
 build-sft = "code_assistant_lora.build_sft:main"
 lora-dashboard = "code_assistant_lora.dashboard:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
 
 [tool.ruff]
 target-version = "py311"

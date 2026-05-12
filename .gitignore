@@ -1,5 +1,6 @@
 .venv/
 .venv-spark/
+.venv-vllm/
 __pycache__/
 *.pyc
 *.egg-info/

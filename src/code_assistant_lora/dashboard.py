@@ -130,12 +130,11 @@ def training_command(
   --epochs {epochs} \\
   --learning-rate {learning_rate} \\
   --batch-size {batch_size} \\
-  --lora-rank {lora_rank} \\
-  --qlora"""
+  --lora-rank {lora_rank}"""
     return f"""
 ## Training Command
 
-This is the command the dashboard is preparing for. The current repo has dataset preparation ready; the next implementation step is adding `scripts/train_lora.py`.
+This is the command the dashboard is preparing for. QLoRA is enabled by default; pass `--no-qlora` only for full precision adapter training.
 
 ```bash
 {command}
