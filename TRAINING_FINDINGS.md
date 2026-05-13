@@ -880,3 +880,69 @@ Artifacts:
 logs/reviewer-evals-typescript-v2-run001/summary.md
 logs/reviewer-evals-typescript-v2-run001/typescript-reviewer-v2-run001-score-chart.svg
 ```
+
+## React Reviewer V2 Run 001 Result
+
+This run retrained the React reviewer on v2 scenario-held-out data.
+
+Output:
+
+```text
+outputs/gemma-4-e4b-react-reviewer-v2-lora-run-001-100step
+```
+
+Train/eval:
+
+```text
+data/reviewer_v2_processed/react-reviewer_train.jsonl
+data/reviewer_v2_eval/react-reviewer_eval.jsonl
+```
+
+Held-out eval scenarios:
+
+```text
+effect-deps
+form-state
+```
+
+Training result:
+
+```json
+{
+  "global_step": 100,
+  "eval_loss": 1.8155223578214645,
+  "learning_rate": 0.0002,
+  "effective_learning_rate": 0.0002,
+  "optimizer_step_mode": "accumulated",
+  "grad_accum": 8,
+  "seed": 42
+}
+```
+
+Structured reviewer eval results:
+
+| Candidate | Passed | Score | Notes |
+| --- | ---: | ---: | --- |
+| Base E4B, no adapter | 0/24 | 0.0% | all responses failed JSON parsing |
+| checkpoint-20 | 24/24 | 100.0% | first perfect checkpoint |
+| checkpoint-40 | 24/24 | 100.0% | no score gain over checkpoint 20 |
+| checkpoint-70 | 24/24 | 100.0% | no score gain over checkpoint 20 |
+| checkpoint-100 | 24/24 | 100.0% | no score gain over checkpoint 20 |
+
+Adapter placement:
+
+- 516 LoRA tensors in checkpoint 20 and checkpoint 100.
+- All 516 tensors landed under `language_model`.
+- No tensors landed under `vision_tower`, `audio_tower`, or `multi_modal_projector`.
+
+Interpretation:
+
+- The React v2 adapter passed the structured held-out eval perfectly from checkpoint 20 onward.
+- `checkpoint-20` is the candidate for manual/adversarial review because it is the first perfect checkpoint.
+
+Artifacts:
+
+```text
+logs/reviewer-evals-react-v2-run001/summary.md
+logs/reviewer-evals-react-v2-run001/react-reviewer-v2-run001-score-chart.svg
+```
