@@ -46,6 +46,7 @@ Start with the languages/domains that already have curated data and frequent cod
 - `python-reviewer`: env/config boundaries, service structure, FastAPI/backend style, tests, error handling.
 - `typescript-reviewer`: typed API clients, hook/component boundaries, request/response typing.
 - `react-reviewer`: loading/error states, component responsibility, API-client separation.
+- `vue-reviewer`: Vue 3 + TypeScript, `<script setup>`, typed props/emits, composables, scoped styles.
 - `sql-reviewer`: Postgres/Supabase behavior, RLS, migrations, data-access boundaries.
 - `docker-ci-reviewer`: runtime env, secrets, build/test/deploy checks.
 - `orchestration-reviewer`: model routing, retrieval, verifier boundaries, tool/test loop correctness.
@@ -54,7 +55,7 @@ Treat the rest as later expansions after the first reviewer loop proves useful.
 
 ## Data Requirement
 
-The existing per-language splits are too small for trusted reviewer adapters:
+The original per-language author-style splits are too small for trusted reviewer adapters:
 
 ```text
 python: 11 train / 1 eval
@@ -66,10 +67,20 @@ docker/config/bash/etc: mostly 7 train / 1 eval
 
 For the first serious pass, target at least:
 
-- 80-150 train examples per reviewer.
-- 20-40 eval examples per reviewer.
+- 80-120 curated examples per reviewer.
+- 64-96 train examples per reviewer.
+- 16-24 held-out eval examples per reviewer.
 - A mix of approve/revise/block examples.
-- At least 30 percent negative examples with realistic flaws.
+- At least 50 percent revise/block examples with realistic flaws.
+- Scenario-level eval holdout instead of only shuffled variants.
+
+The v1 generated reviewer data hit the count target, but it was too mechanically generated: topic/variant/verdict multiplication made the held-out eval too close to the training distribution. Treat the Python and TypeScript run-001 adapters as training-mechanics smoke tests, not reliable reviewers.
+
+The v2 data plan lives in:
+
+```text
+REVIEWER_DATA_V2_PLAN.md
+```
 
 ## Experiment Matrix
 
@@ -115,7 +126,7 @@ request + diff + evidence
 
 The normal user path should show only the routed reviewer result. The GUI should also include a reviewer console for inspection and tuning:
 
-- One screen/panel per adapter: Python, TypeScript, React, SQL, Docker/CI, orchestration.
+- One screen/panel per adapter: Python, TypeScript, React, Vue, SQL, Docker/CI, orchestration.
 - Latest verdict, findings, missing checks, suggested fix, raw JSON, latency, and adapter checkpoint.
 - Side-by-side comparison mode that sends the same proposal to multiple adapters and shows each output independently.
 - Eval history per adapter, including base-model baseline, checkpoint scores, and promotion notes.
