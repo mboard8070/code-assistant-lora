@@ -687,3 +687,63 @@ Artifacts:
 logs/reviewer-evals-run001/summary.md
 logs/reviewer-evals-run001/python-reviewer-run001-score-chart.svg
 ```
+
+## TypeScript Reviewer Run 001 Result
+
+This run trained a TypeScript-specific reviewer LoRA on `google/gemma-4-E4B-it`.
+
+Output:
+
+```text
+outputs/gemma-4-e4b-typescript-reviewer-lora-run-001-100step
+```
+
+Eval set:
+
+```text
+data/reviewer_eval/typescript-reviewer_eval.jsonl
+```
+
+Training result:
+
+```json
+{
+  "global_step": 100,
+  "eval_loss": 0.00030772298562927364,
+  "learning_rate": 0.0002,
+  "effective_learning_rate": 0.0002,
+  "optimizer_step_mode": "accumulated",
+  "grad_accum": 8,
+  "seed": 42
+}
+```
+
+Structured reviewer eval results:
+
+| Candidate | Passed | Score | Notes |
+| --- | ---: | ---: | --- |
+| Base E4B, no adapter | 0/24 | 0.0% | all responses failed JSON parsing |
+| checkpoint-20 | 17/24 | 70.8% | all seven `block` cases emitted as `revise` |
+| checkpoint-40 | 23/24 | 95.8% | one `revise` case escalated to `block` |
+| checkpoint-70 | 24/24 | 100.0% | matched expected verdict distribution |
+| checkpoint-100 | 24/24 | 100.0% | matched expected verdict distribution |
+
+Adapter placement:
+
+- 516 LoRA tensors in the final adapter.
+- All 516 tensors landed under `language_model`.
+- No tensors landed under `vision_tower`, `audio_tower`, or `multi_modal_projector`.
+
+Interpretation:
+
+- The vanilla E4B model again failed the structured JSON reviewer contract.
+- The TypeScript adapter learned output structure quickly, but verdict calibration lagged Python.
+- `checkpoint-20` was too permissive on hard failures, converting every `block` case to `revise`.
+- `checkpoint-70` is the first perfect checkpoint and should be the candidate for manual/adversarial eval.
+
+Artifacts:
+
+```text
+logs/reviewer-evals-typescript-run001/summary.md
+logs/reviewer-evals-typescript-run001/typescript-reviewer-run001-score-chart.svg
+```

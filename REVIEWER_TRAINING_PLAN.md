@@ -99,6 +99,29 @@ A reviewer adapter is promotable only if it:
 - Stays language-specific and does not try to own the whole task.
 - Produces feedback the 31B model can apply directly.
 
+## Serving And GUI Direction
+
+The app should run the 31B coding model as the primary patch author and the 4B reviewer model as a shared base with language/domain LoRA adapters. It should not require six separate 4B models to be loaded at once.
+
+Reviewer routing:
+
+```text
+request + diff + evidence
+-> detect touched language/domain
+-> select one or more reviewer adapters
+-> run Gemma E4B + selected adapter
+-> return structured reviewer JSON
+```
+
+The normal user path should show only the routed reviewer result. The GUI should also include a reviewer console for inspection and tuning:
+
+- One screen/panel per adapter: Python, TypeScript, React, SQL, Docker/CI, orchestration.
+- Latest verdict, findings, missing checks, suggested fix, raw JSON, latency, and adapter checkpoint.
+- Side-by-side comparison mode that sends the same proposal to multiple adapters and shows each output independently.
+- Eval history per adapter, including base-model baseline, checkpoint scores, and promotion notes.
+
+This comparison view is useful for debugging adapter behavior and for understanding conflicts between specialist reviewers. The 31B coding model remains responsible for integrating reviewer feedback and resolving tradeoffs.
+
 ## Next Step
 
 Build reviewer-shaped datasets before training. Reusing author-shaped examples directly will mostly teach the 4B model to answer like a patch author, not to review proposed patches.
