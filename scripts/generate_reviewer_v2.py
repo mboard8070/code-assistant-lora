@@ -20,6 +20,7 @@ V2_REVIEWERS = [
     "sql-reviewer",
     "docker-ci-reviewer",
     "orchestration-reviewer",
+    "testing-reviewer",
 ]
 
 

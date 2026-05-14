@@ -1,0 +1,9 @@
+[
+  {
+    "adapter": "outputs/gemma-4-e4b-python-reviewer-smoke-shape-fresh-lora-run-005-40step",
+    "passed": 4,
+    "total": 4,
+    "pass_rate": 1.0,
+    "out": "logs/python-reviewer-smoke-shape-probe-run005-final/gemma-4-e4b-python-reviewer-smoke-shape-fresh-lora-run-005-40step.jsonl"
+  }
+]

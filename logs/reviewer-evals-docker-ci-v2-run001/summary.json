@@ -1,0 +1,44 @@
+[
+  {
+    "adapter": "outputs/gemma-4-e4b-docker-ci-reviewer-v2-lora-run-001-100step/checkpoint-20",
+    "passed": 24,
+    "total": 24,
+    "pass_rate": 1.0,
+    "out": "logs/reviewer-evals-docker-ci-v2-run001/checkpoint-20.jsonl"
+  },
+  {
+    "adapter": "outputs/gemma-4-e4b-docker-ci-reviewer-v2-lora-run-001-100step/checkpoint-40",
+    "passed": 24,
+    "total": 24,
+    "pass_rate": 1.0,
+    "out": "logs/reviewer-evals-docker-ci-v2-run001/checkpoint-40.jsonl"
+  },
+  {
+    "adapter": "outputs/gemma-4-e4b-docker-ci-reviewer-v2-lora-run-001-100step/checkpoint-60",
+    "passed": 24,
+    "total": 24,
+    "pass_rate": 1.0,
+    "out": "logs/reviewer-evals-docker-ci-v2-run001/checkpoint-60.jsonl"
+  },
+  {
+    "adapter": "outputs/gemma-4-e4b-docker-ci-reviewer-v2-lora-run-001-100step/checkpoint-80",
+    "passed": 24,
+    "total": 24,
+    "pass_rate": 1.0,
+    "out": "logs/reviewer-evals-docker-ci-v2-run001/checkpoint-80.jsonl"
+  },
+  {
+    "adapter": "outputs/gemma-4-e4b-docker-ci-reviewer-v2-lora-run-001-100step/checkpoint-100",
+    "passed": 24,
+    "total": 24,
+    "pass_rate": 1.0,
+    "out": "logs/reviewer-evals-docker-ci-v2-run001/checkpoint-100.jsonl"
+  },
+  {
+    "adapter": "outputs/gemma-4-e4b-docker-ci-reviewer-v2-lora-run-001-100step",
+    "passed": 24,
+    "total": 24,
+    "pass_rate": 1.0,
+    "out": "logs/reviewer-evals-docker-ci-v2-run001/gemma-4-e4b-docker-ci-reviewer-v2-lora-run-001-100step.jsonl"
+  }
+]

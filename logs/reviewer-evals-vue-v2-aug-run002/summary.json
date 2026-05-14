@@ -1,0 +1,51 @@
+[
+  {
+    "adapter": "outputs/gemma-4-e4b-vue-reviewer-v2-augmented-lora-run-002-120step/checkpoint-20",
+    "passed": 14,
+    "total": 18,
+    "pass_rate": 0.7777777777777778,
+    "out": "logs/reviewer-evals-vue-v2-aug-run002/checkpoint-20.jsonl"
+  },
+  {
+    "adapter": "outputs/gemma-4-e4b-vue-reviewer-v2-augmented-lora-run-002-120step/checkpoint-40",
+    "passed": 12,
+    "total": 18,
+    "pass_rate": 0.6666666666666666,
+    "out": "logs/reviewer-evals-vue-v2-aug-run002/checkpoint-40.jsonl"
+  },
+  {
+    "adapter": "outputs/gemma-4-e4b-vue-reviewer-v2-augmented-lora-run-002-120step/checkpoint-60",
+    "passed": 18,
+    "total": 18,
+    "pass_rate": 1.0,
+    "out": "logs/reviewer-evals-vue-v2-aug-run002/checkpoint-60.jsonl"
+  },
+  {
+    "adapter": "outputs/gemma-4-e4b-vue-reviewer-v2-augmented-lora-run-002-120step/checkpoint-80",
+    "passed": 18,
+    "total": 18,
+    "pass_rate": 1.0,
+    "out": "logs/reviewer-evals-vue-v2-aug-run002/checkpoint-80.jsonl"
+  },
+  {
+    "adapter": "outputs/gemma-4-e4b-vue-reviewer-v2-augmented-lora-run-002-120step/checkpoint-100",
+    "passed": 18,
+    "total": 18,
+    "pass_rate": 1.0,
+    "out": "logs/reviewer-evals-vue-v2-aug-run002/checkpoint-100.jsonl"
+  },
+  {
+    "adapter": "outputs/gemma-4-e4b-vue-reviewer-v2-augmented-lora-run-002-120step/checkpoint-120",
+    "passed": 18,
+    "total": 18,
+    "pass_rate": 1.0,
+    "out": "logs/reviewer-evals-vue-v2-aug-run002/checkpoint-120.jsonl"
+  },
+  {
+    "adapter": "outputs/gemma-4-e4b-vue-reviewer-v2-augmented-lora-run-002-120step",
+    "passed": 18,
+    "total": 18,
+    "pass_rate": 1.0,
+    "out": "logs/reviewer-evals-vue-v2-aug-run002/gemma-4-e4b-vue-reviewer-v2-augmented-lora-run-002-120step.jsonl"
+  }
+]

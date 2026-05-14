@@ -106,7 +106,7 @@ Next action:
 
 ## V2 Dataset Completion
 
-All seven reviewer v2 curated datasets now exist and pass the reviewer data audit.
+All eight reviewer v2 curated datasets now exist and pass the reviewer data audit.
 
 | Reviewer | Curated | Train | Eval | Held-out eval scenarios |
 | --- | ---: | ---: | ---: | --- |
@@ -117,6 +117,7 @@ All seven reviewer v2 curated datasets now exist and pass the reviewer data audi
 | `sql-reviewer` | 96 | 72 | 24 | `migration-safety`, `rls-policy` |
 | `docker-ci-reviewer` | 96 | 72 | 24 | `deploy-migrations`, `healthcheck` |
 | `orchestration-reviewer` | 96 | 72 | 24 | `retrieval-grounding`, `specialist-routing` |
+| `testing-reviewer` | 108 | 84 | 24 | `integration-contract`, `test-maintainability` |
 
 Audit command:
 
