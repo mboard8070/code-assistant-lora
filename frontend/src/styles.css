@@ -194,6 +194,10 @@ button[type="submit"] {
   min-width: 0;
 }
 
+.terminal-title .reviewer-mode {
+  flex: 0 0 auto;
+}
+
 .terminal-title strong {
   flex: 0 0 auto;
   color: #e4edf3;
@@ -244,6 +248,32 @@ code {
 .phase.blocked {
   border-color: #3f6749;
   color: #8ee09a;
+}
+
+.reviewer-mode {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.reviewer-mode button {
+  min-width: 44px;
+  height: 22px;
+  border: 1px solid #394a56;
+  border-radius: 4px;
+  color: #aebfca;
+  background: #0b1117;
+  font-size: 0.64rem;
+  font-weight: 800;
+  line-height: 1;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.reviewer-mode button.selected {
+  border-color: #9bd5ef;
+  color: #061015;
+  background: #9bd5ef;
 }
 
 pre {

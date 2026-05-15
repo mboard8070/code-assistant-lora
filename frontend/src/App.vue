@@ -2,6 +2,7 @@
 import { computed, nextTick, reactive, ref } from 'vue'
 
 type AgentStatus = 'idle' | 'queued' | 'running' | 'blocked' | 'done'
+type ReviewerMode = 'local' | 'cloud'
 
 interface Agent {
   id: string
@@ -121,6 +122,16 @@ const agents = reactive<Agent[]>(
     lines: ['$ waiting for request'],
   })),
 )
+const reviewerModes = reactive<Record<string, ReviewerMode>>({
+  'python-reviewer': 'local',
+  'react-reviewer': 'local',
+  'typescript-reviewer': 'local',
+  'vue-reviewer': 'local',
+  'sql-reviewer': 'local',
+  'docker-ci-reviewer': 'local',
+  'orchestration-reviewer': 'local',
+  'testing-reviewer': 'local',
+})
 
 const activeAgent = computed(() => agents.find((agent) => agent.id === activeAgentId.value) ?? agents[0])
 const primaryAgents = computed(() => agents.slice(0, 2))
@@ -143,6 +154,14 @@ function reviewerPhase(status: AgentStatus) {
     return 'complete'
   }
   return 'waiting'
+}
+
+function reviewerMode(agentId: string) {
+  return reviewerModes[agentId] ?? 'cloud'
+}
+
+function setReviewerMode(agentId: string, mode: ReviewerMode) {
+  reviewerModes[agentId] = mode
 }
 
 function stamp() {
@@ -204,7 +223,7 @@ async function submitRun() {
     agent.status = 'queued'
     agent.lines = [
       `$ watch ${agent.id}`,
-      `[${stamp()}] ${runMode.value === 'repo-review' ? 'waiting for bounded review bundle' : 'waiting for candidate handoff'}`,
+      `[${stamp()}] ${runMode.value === 'repo-review' ? 'cloud mode: waiting for bounded review bundle' : `${reviewerMode(agent.id)} mode: waiting for candidate handoff`}`,
     ]
     void scrollAgent(agent.id)
   }
@@ -221,6 +240,7 @@ async function submitRun() {
         request: task,
         context: repoContext.value,
         mode: runMode.value,
+        reviewerModes: { ...reviewerModes },
       }),
     })
     if (!response.ok) {
@@ -356,12 +376,11 @@ function apiBase() {
       </section>
 
       <section class="reviewer-grid">
-        <button
+        <article
           v-for="agent in visibleReviewers"
           :key="agent.id"
           class="terminal-card"
           :class="{ active: agent.id === activeAgentId }"
-          type="button"
           @click="activeAgentId = agent.id"
         >
           <div class="terminal-title">
@@ -370,9 +389,26 @@ function apiBase() {
               <strong>{{ agent.title }}</strong>
               <span class="phase" :class="agent.status">{{ reviewerPhase(agent.status) }}</span>
             </div>
+            <div v-if="runMode === 'build'" class="reviewer-mode" aria-label="Reviewer model">
+              <button
+                :class="{ selected: reviewerMode(agent.id) === 'local' }"
+                type="button"
+                @click.stop="setReviewerMode(agent.id, 'local')"
+              >
+                Local
+              </button>
+              <button
+                :class="{ selected: reviewerMode(agent.id) === 'cloud' }"
+                type="button"
+                @click.stop="setReviewerMode(agent.id, 'cloud')"
+              >
+                Cloud
+              </button>
+            </div>
+            <code v-else>Cloud</code>
           </div>
           <pre :ref="(element) => setTerminalRef(agent.id, element)">{{ agent.lines.join('\n') }}</pre>
-        </button>
+        </article>
       </section>
     </section>
   </main>

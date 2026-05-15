@@ -22,6 +22,7 @@ from urllib.request import Request, urlopen
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE_ROOT = PROJECT_ROOT / ".agent-workspaces"
+REVIEWER_INSTRUCTIONS_DIR = PROJECT_ROOT / "reviewers"
 GEMMA_BASE_URL = os.environ.get("GEMMA_BASE_URL", "http://127.0.0.1:30013")
 GEMMA_MODEL = "gemma-4-31B-it-Q8_0.gguf"
 
@@ -111,6 +112,41 @@ CODEX_SPECIALISTS = {
             "configuration, CI gaps, and production performance risks"
         ),
     },
+}
+
+LOCAL_REVIEWER_FOCUS = {
+    "python-reviewer": (
+        "Python backend correctness, startup configuration, error handling, typed boundaries, filesystem "
+        "helpers, provider failures, and operational clarity"
+    ),
+    "react-reviewer": (
+        "React component behavior, hooks, loading and error UI, form state, client/server boundaries, "
+        "and user-facing regressions"
+    ),
+    "typescript-reviewer": (
+        "TypeScript API clients, response contracts, type boundaries, async state, package scripts, "
+        "and frontend/backend integration risks"
+    ),
+    "vue-reviewer": (
+        "Vue component state, script setup boundaries, scoped styles, async state, component tests, "
+        "and Vue-specific UI regressions"
+    ),
+    "sql-reviewer": (
+        "Postgres and Supabase SQL, RLS, migration safety, service-role boundaries, query correctness, "
+        "and data access risks"
+    ),
+    "docker-ci-reviewer": (
+        "Dockerfiles, CI configuration, runtime secrets, build reproducibility, deployment checks, "
+        "and environment variable handling"
+    ),
+    "orchestration-reviewer": (
+        "agent orchestration, retrieval grounding, prompt boundaries, tool evidence, reviewer routing, "
+        "and retry/stopping behavior"
+    ),
+    "testing-reviewer": (
+        "unit, integration, regression, and e2e test coverage; test doubles; CI verification; and "
+        "missing checks before merge"
+    ),
 }
 
 
@@ -373,10 +409,12 @@ def stream_gemma(run_id: str, repo_path: Path, request: str, context: str) -> tu
 
 def run_reviewers(
     run_id: str,
+    repo_path: Path,
     candidate_response: str,
     source_model: str,
     request: str,
     context: str,
+    reviewer_modes: dict[str, str] | None = None,
 ) -> None:
     run_dir = PROJECT_ROOT / "logs" / "ui-runs" / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -393,49 +431,70 @@ def run_reviewers(
     }
     candidate_path.write_text(json.dumps(candidate, ensure_ascii=False) + "\n", encoding="utf-8")
 
-    for reviewer_id in REVIEWER_IDS:
-        publish(run_id, reviewer_id, "$ queued real reviewer adapter", "queued")
+    reviewer_modes = reviewer_modes or {}
+    local_reviewers = [
+        reviewer_id
+        for reviewer_id in REVIEWER_IDS
+        if reviewer_modes.get(reviewer_id, "local") != "cloud"
+    ]
+    cloud_reviewers = [
+        reviewer_id
+        for reviewer_id in REVIEWER_IDS
+        if reviewer_modes.get(reviewer_id, "local") == "cloud"
+    ]
+
+    for reviewer_id in local_reviewers:
+        publish(run_id, reviewer_id, "$ queued local reviewer adapter", "queued")
         publish(run_id, reviewer_id, "waiting for shared reviewer base and adapter load", "queued")
+    for reviewer_id in cloud_reviewers:
+        publish(run_id, reviewer_id, "$ queued Codex cloud reviewer", "queued")
+        publish(run_id, reviewer_id, "waiting for bounded candidate review prompt", "queued")
 
     python = PROJECT_ROOT / ".venv-spark" / "bin" / "python"
     if not python.exists():
         python = Path(sys.executable)
-    command = [
-        str(python),
-        "scripts/smoke_candidate_reviewer_interaction.py",
-        "--candidate",
-        str(candidate_path),
-        "--out",
-        str(review_path),
-        "--all-reviewers-on-all-cases",
-        "--max-new-tokens",
-        "256",
-    ]
-    publish(run_id, "orchestration-reviewer", f"$ {' '.join(command)}", "running")
-    publish(
-        run_id,
-        "orchestration-reviewer",
-        "loading gemma-4-E4B reviewer base once, then activating each LoRA adapter",
-        "running",
-    )
-    process = subprocess.Popen(
-        command,
-        cwd=PROJECT_ROOT,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        bufsize=1,
-    )
-    assert process.stdout is not None
-    for raw_line in process.stdout:
-        line = raw_line.rstrip()
-        if not line:
-            continue
-        reviewer = line.split(" ", 1)[0]
-        target = reviewer if reviewer in REVIEWER_IDS else "orchestration-reviewer"
-        publish(run_id, target, line, "running")
+    exit_code = 0
+    if local_reviewers:
+        command = [
+            str(python),
+            "scripts/smoke_candidate_reviewer_interaction.py",
+            "--candidate",
+            str(candidate_path),
+            "--out",
+            str(review_path),
+            "--all-reviewers-on-all-cases",
+            "--max-new-tokens",
+            "256",
+        ]
+        for reviewer_id in local_reviewers:
+            command.extend(["--reviewer", reviewer_id])
+        publish(run_id, "orchestration-reviewer", f"$ {' '.join(command)}", "running")
+        publish(
+            run_id,
+            "orchestration-reviewer",
+            "loading gemma-4-E4B reviewer base once, then activating selected LoRA adapters",
+            "running",
+        )
+        process = subprocess.Popen(
+            command,
+            cwd=PROJECT_ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=1,
+        )
+        assert process.stdout is not None
+        for raw_line in process.stdout:
+            line = raw_line.rstrip()
+            if not line:
+                continue
+            reviewer = line.split(" ", 1)[0]
+            target = reviewer if reviewer in REVIEWER_IDS else "orchestration-reviewer"
+            publish(run_id, target, line, "running")
 
-    exit_code = process.wait()
+        exit_code = process.wait()
+    else:
+        publish(run_id, "orchestration-reviewer", "all reviewers are set to cloud; skipped local adapter load", "done")
     seen_reviewers = set()
     if review_path.exists():
         for record in read_jsonl(review_path):
@@ -456,14 +515,81 @@ def run_reviewers(
                 publish(run_id, reviewer, f"suggested_fix: {suggested}", status)
             if not record.get("review_json_valid"):
                 publish(run_id, reviewer, f"raw_response: {record.get('raw_review_response', '')}", "blocked")
-        for reviewer_id in REVIEWER_IDS:
+        for reviewer_id in local_reviewers:
             if reviewer_id not in seen_reviewers:
                 publish(run_id, reviewer_id, "no review record was produced", "blocked")
     else:
-        for reviewer_id in REVIEWER_IDS:
+        for reviewer_id in local_reviewers:
             publish(run_id, reviewer_id, "review output file was not created", "blocked")
 
     publish(run_id, "orchestration-reviewer", f"reviewer subprocess exited with code {exit_code}", "done" if exit_code == 0 else "blocked")
+
+    for reviewer_id in cloud_reviewers:
+        prompt = codex_candidate_reviewer_prompt(
+            reviewer_id,
+            source_model,
+            request,
+            context,
+            candidate_response,
+        )
+        cloud_code, transcript = stream_codex_prompt(run_id, reviewer_id, repo_path, prompt)
+        status = "done" if cloud_code == 0 else "blocked"
+        publish(run_id, reviewer_id, f"codex cloud reviewer exited with code {cloud_code}", status)
+        output_path = run_dir / f"{reviewer_id}-cloud.md"
+        output_path.write_text(transcript, encoding="utf-8")
+
+
+def codex_candidate_reviewer_prompt(
+    reviewer_id: str,
+    source_model: str,
+    request: str,
+    context: str,
+    candidate_response: str,
+) -> str:
+    focus = LOCAL_REVIEWER_FOCUS[reviewer_id]
+    instructions = reviewer_instructions(reviewer_id)
+    clipped_candidate = candidate_response[-40_000:]
+    clipped_context = context[-20_000:]
+    return f"""
+You are the cloud Codex version of `{reviewer_id}`.
+
+Review the candidate output below. Do not modify files. Do not run dependency installs. Only inspect the repository if needed for verification.
+
+Reviewer instructions:
+{instructions}
+
+Review focus:
+{focus}
+
+Source model:
+{source_model}
+
+Original user request:
+{request.strip()}
+
+Additional context:
+{clipped_context.strip() or '(none)'}
+
+Candidate output:
+{clipped_candidate.strip() or '(empty)'}
+
+Return JSON only with this shape:
+{{
+  "verdict": "approve" | "revise" | "block",
+  "findings": ["file:line concrete issue", "..."],
+  "missing_checks": ["command or manual check", "..."],
+  "suggested_fix": "concise recommendation"
+}}
+
+If the candidate is outside this reviewer domain, approve with a missing_check only when relevant. Do not invent files or line references.
+""".strip()
+
+
+def reviewer_instructions(reviewer_id: str) -> str:
+    path = REVIEWER_INSTRUCTIONS_DIR / f"{reviewer_id}.md"
+    if not path.exists():
+        return "(no reviewer instruction file found; use the inline review focus)"
+    return path.read_text(encoding="utf-8").strip()
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -715,10 +841,12 @@ def run_job(run_id: str, payload: dict[str, Any]) -> None:
         publish(run_id, agent_id, f"process exited with code {exit_code}", status)
         run_reviewers(
             run_id,
+            repo_path,
             transcript,
             "Codex" if selected_model == "codex" else "Gemma 4 31B",
             str(payload.get("request") or ""),
             str(payload.get("context") or ""),
+            payload.get("reviewerModes") if isinstance(payload.get("reviewerModes"), dict) else None,
         )
     except Exception as exc:
         publish(run_id, agent_id, f"error: {exc}", "blocked")
