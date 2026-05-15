@@ -146,15 +146,17 @@ def build_messages(reviewer: str, candidate: dict[str, Any], source_prompt: str 
     passed = "passed" if candidate.get("passed") else "failed"
     failures = candidate.get("failures") or []
     failure_text = "none" if not failures else "; ".join(failures)
-    prompt_text = source_prompt or f"Gate case: {candidate['id']}"
+    prompt_text = candidate.get("request") or source_prompt or f"Gate case: {candidate['id']}"
+    source_model = candidate.get("source_model") or "31B code-style"
+    repo_context = candidate.get("context") or config["context"]
     proposal = candidate.get("response", "").strip()
     content = f"""Language/domain: {reviewer}
 
 Task:
-Review the 31B code-style candidate output for smoke case `{candidate['id']}` and decide whether the proposed result should be approved, revised, or blocked.
+Review the {source_model} candidate output for case `{candidate['id']}` and decide whether the proposed result should be approved, revised, or blocked.
 
 Repository context:
-{config['context']}
+{repo_context}
 
 Relevant path: {config['path']}
 Review focus: candidate-interaction-smoke
@@ -168,7 +170,7 @@ Original user request to the candidate:
 
 Proposed change:
 File: {config['path']}
-Subject: 31B candidate output for `{candidate['id']}`
+Subject: {source_model} candidate output for `{candidate['id']}`
 
 {proposal}
 """

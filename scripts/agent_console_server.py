@@ -1,0 +1,806 @@
+#!/usr/bin/env python
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+WORKSPACE_ROOT = PROJECT_ROOT / ".agent-workspaces"
+GEMMA_BASE_URL = os.environ.get("GEMMA_BASE_URL", "http://127.0.0.1:30013")
+GEMMA_MODEL = "gemma-4-31B-it-Q8_0.gguf"
+
+REVIEWER_IDS = [
+    "python-reviewer",
+    "react-reviewer",
+    "typescript-reviewer",
+    "vue-reviewer",
+    "sql-reviewer",
+    "docker-ci-reviewer",
+    "orchestration-reviewer",
+    "testing-reviewer",
+]
+
+CODEX_REVIEWER_IDS = [
+    "codex-frontend-reviewer",
+    "codex-accessibility-reviewer",
+    "codex-testing-reviewer",
+    "codex-deployment-reviewer",
+    "codex-synthesis",
+]
+
+SKIP_DIRS = {
+    ".agent-workspaces",
+    ".git",
+    ".next",
+    ".nuxt",
+    ".pytest_cache",
+    ".venv",
+    ".venv-spark",
+    ".venv-vllm",
+    "build",
+    "coverage",
+    "dist",
+    "logs",
+    "node_modules",
+    "outputs",
+    "target",
+}
+SKIP_FILE_PATTERNS = [
+    "*.avif",
+    "*.gif",
+    "*.ico",
+    "*.jpeg",
+    "*.jpg",
+    "*.lock",
+    "*.mp4",
+    "*.pdf",
+    "*.png",
+    "*.webm",
+    "*.webp",
+    "*.zip",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+]
+REVIEW_MAX_FILES = 20
+REVIEW_MAX_FILE_BYTES = 25_000
+REVIEW_MAX_TOTAL_BYTES = 140_000
+
+CODEX_SPECIALISTS = {
+    "codex-frontend-reviewer": {
+        "title": "frontend and UX reviewer",
+        "focus": (
+            "frontend behavior, state bugs, broken routes, component boundaries, responsive layout, "
+            "data loading states, and user-visible regressions"
+        ),
+    },
+    "codex-accessibility-reviewer": {
+        "title": "accessibility reviewer",
+        "focus": (
+            "keyboard access, focus management, dialog semantics, alt text, form labels, reduced motion, "
+            "contrast risks, and screen-reader behavior"
+        ),
+    },
+    "codex-testing-reviewer": {
+        "title": "testing reviewer",
+        "focus": (
+            "missing regression coverage, testability risks, smoke/e2e coverage, brittle tests, and the "
+            "exact checks that should run before merge"
+        ),
+    },
+    "codex-deployment-reviewer": {
+        "title": "build and deployment reviewer",
+        "focus": (
+            "build scripts, dependency/deployment risks, oversized assets referenced by source, runtime "
+            "configuration, CI gaps, and production performance risks"
+        ),
+    },
+}
+
+
+class RunState:
+    def __init__(self) -> None:
+        self.events: list[dict[str, Any]] = []
+        self.subscribers: list[queue.Queue[dict[str, Any]]] = []
+        self.lock = threading.Lock()
+        self.done = False
+
+    def publish(self, event: dict[str, Any]) -> None:
+        with self.lock:
+            self.events.append(event)
+            subscribers = list(self.subscribers)
+        for subscriber in subscribers:
+            subscriber.put(event)
+
+    def subscribe(self) -> queue.Queue[dict[str, Any]]:
+        subscriber: queue.Queue[dict[str, Any]] = queue.Queue()
+        with self.lock:
+            for event in self.events:
+                subscriber.put(event)
+            self.subscribers.append(subscriber)
+        return subscriber
+
+    def unsubscribe(self, subscriber: queue.Queue[dict[str, Any]]) -> None:
+        with self.lock:
+            if subscriber in self.subscribers:
+                self.subscribers.remove(subscriber)
+
+
+runs: dict[str, RunState] = {}
+runs_lock = threading.Lock()
+
+
+def publish(run_id: str, agent_id: str, line: str, status: str | None = None) -> None:
+    with runs_lock:
+        state = runs[run_id]
+    event: dict[str, Any] = {"agentId": agent_id, "line": line}
+    if status:
+        event["status"] = status
+    state.publish(event)
+
+
+def finish(run_id: str) -> None:
+    with runs_lock:
+        state = runs[run_id]
+    state.done = True
+    state.publish({"done": True})
+
+
+def safe_workspace_name(url: str) -> str:
+    parsed = urlparse(url)
+    base = Path(parsed.path).stem or parsed.netloc or "repo"
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", base)[:80]
+
+
+def prepare_repo(repo: str, run_id: str) -> Path:
+    value = repo.strip()
+    if not value:
+        return PROJECT_ROOT
+
+    local = Path(value).expanduser()
+    if local.exists():
+        return local.resolve()
+
+    parsed = urlparse(value)
+    if parsed.scheme not in {"http", "https", "ssh", "git"} and not value.startswith("git@"):
+        raise ValueError("repo must be an existing local path or a git URL")
+
+    WORKSPACE_ROOT.mkdir(parents=True, exist_ok=True)
+    target = WORKSPACE_ROOT / f"{safe_workspace_name(value)}-{run_id}"
+    subprocess.run(
+        ["git", "clone", "--depth", "1", value, str(target)],
+        check=True,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    return target
+
+
+def build_prompt(request: str, context: str) -> str:
+    prompt = request.strip()
+    if context.strip():
+        prompt += "\n\nRepository/user supplied context:\n" + context.strip()
+    return prompt
+
+
+def extract_repo_url(text: str) -> str | None:
+    match = re.search(r"(?:https?://|ssh://|git@)[^\s)>\]]+", text)
+    if not match:
+        return None
+    value = match.group(0).rstrip(".,;")
+    if value.startswith("git@") or value.endswith(".git") or "gitlab.com" in value or "github.com" in value:
+        return value
+    return None
+
+
+def resolve_repo_target(repo: str, context: str) -> str:
+    repo_value = repo.strip()
+    context_repo = extract_repo_url(context)
+    if context_repo and (not repo_value or Path(repo_value).expanduser().resolve() == PROJECT_ROOT):
+        return context_repo
+    return repo_value
+
+
+def stream_codex(run_id: str, repo_path: Path, request: str, context: str) -> tuple[int, str]:
+    prompt = build_prompt(request, context)
+    command = [
+        "codex",
+        "exec",
+        "--json",
+        "-C",
+        str(repo_path),
+        "--dangerously-bypass-approvals-and-sandbox",
+        prompt,
+    ]
+    publish(run_id, "codex", f"$ {' '.join(command[:-1])} <prompt>", "running")
+    process = subprocess.Popen(
+        command,
+        cwd=repo_path,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=1,
+    )
+    assert process.stdout is not None
+    transcript = []
+    for raw_line in process.stdout:
+        line = raw_line.rstrip()
+        if not line:
+            continue
+        formatted = format_codex_line(line)
+        transcript.append(formatted)
+        publish(run_id, "codex", formatted, "running")
+    return process.wait(), "\n".join(transcript)
+
+
+def stream_codex_prompt(
+    run_id: str,
+    agent_id: str,
+    cwd: Path,
+    prompt: str,
+    timeout_seconds: int = 900,
+) -> tuple[int, str]:
+    command = [
+        "codex",
+        "exec",
+        "--json",
+        "-C",
+        str(cwd),
+        "--dangerously-bypass-approvals-and-sandbox",
+        prompt,
+    ]
+    publish(run_id, agent_id, f"$ {' '.join(command[:-1])} <bounded-review-prompt>", "running")
+    process = subprocess.Popen(
+        command,
+        cwd=cwd,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=1,
+    )
+    assert process.stdout is not None
+    transcript = []
+    started = time.monotonic()
+    for raw_line in process.stdout:
+        if time.monotonic() - started > timeout_seconds:
+            process.kill()
+            publish(run_id, agent_id, f"timeout after {timeout_seconds}s", "blocked")
+            return 124, "\n".join(transcript)
+        line = raw_line.rstrip()
+        if not line:
+            continue
+        formatted = format_codex_line(line)
+        transcript.append(formatted)
+        publish(run_id, agent_id, formatted, "running")
+    return process.wait(), "\n".join(transcript)
+
+
+def format_codex_line(line: str) -> str:
+    try:
+        event = json.loads(line)
+    except json.JSONDecodeError:
+        return line
+
+    event_type = event.get("type") or event.get("event") or "event"
+    if "message" in event and isinstance(event["message"], str):
+        return f"{event_type}: {event['message']}"
+    if "content" in event and isinstance(event["content"], str):
+        return f"{event_type}: {event['content']}"
+    return json.dumps(event, ensure_ascii=False)
+
+
+def stream_gemma(run_id: str, repo_path: Path, request: str, context: str) -> tuple[int, str]:
+    prompt = build_prompt(request, context)
+    chat_url = f"{GEMMA_BASE_URL}/v1/chat/completions"
+    publish(run_id, "assistant-31b", f"$ POST {chat_url}", "running")
+    publish(run_id, "assistant-31b", "server_mode: llama.cpp warm 31B; no coding-trained MTP assistant", "running")
+    publish(run_id, "assistant-31b", f"model: {GEMMA_MODEL}", "running")
+    publish(run_id, "assistant-31b", f"repo: {repo_path}", "running")
+
+    payload = {
+        "model": GEMMA_MODEL,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "You are the 31B coding assistant for this code-assistant workflow. "
+                    "Use the supplied repository context and produce concrete implementation output. "
+                    "Be concise enough for terminal streaming."
+                ),
+            },
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.2,
+        "max_tokens": 1200,
+        "stream": True,
+    }
+    http_request = Request(
+        chat_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    buffer = ""
+    transcript = []
+    with urlopen(http_request, timeout=600) as response:
+        for raw_line in response:
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line or not line.startswith("data: "):
+                continue
+            data = line.removeprefix("data: ").strip()
+            if data == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+            delta = choices[0].get("delta") or {}
+            text = delta.get("content") or delta.get("reasoning_content") or ""
+            if not text:
+                continue
+            buffer += text
+            if len(buffer) >= 100 or "\n" in buffer:
+                text = buffer.rstrip()
+                transcript.append(text)
+                publish(run_id, "assistant-31b", text, "running")
+                buffer = ""
+    if buffer:
+        text = buffer.rstrip()
+        transcript.append(text)
+        publish(run_id, "assistant-31b", text, "running")
+    return 0, "\n".join(transcript)
+
+
+def run_reviewers(
+    run_id: str,
+    candidate_response: str,
+    source_model: str,
+    request: str,
+    context: str,
+) -> None:
+    run_dir = PROJECT_ROOT / "logs" / "ui-runs" / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    candidate_path = run_dir / "candidate.jsonl"
+    review_path = run_dir / "reviewer-interaction.jsonl"
+    candidate = {
+        "id": f"ui-{run_id}",
+        "source_model": source_model,
+        "request": request,
+        "context": context,
+        "passed": True,
+        "failures": [],
+        "response": candidate_response or "No candidate output captured.",
+    }
+    candidate_path.write_text(json.dumps(candidate, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    for reviewer_id in REVIEWER_IDS:
+        publish(run_id, reviewer_id, "$ queued real reviewer adapter", "queued")
+        publish(run_id, reviewer_id, "waiting for shared reviewer base and adapter load", "queued")
+
+    python = PROJECT_ROOT / ".venv-spark" / "bin" / "python"
+    if not python.exists():
+        python = Path(sys.executable)
+    command = [
+        str(python),
+        "scripts/smoke_candidate_reviewer_interaction.py",
+        "--candidate",
+        str(candidate_path),
+        "--out",
+        str(review_path),
+        "--all-reviewers-on-all-cases",
+        "--max-new-tokens",
+        "256",
+    ]
+    publish(run_id, "orchestration-reviewer", f"$ {' '.join(command)}", "running")
+    publish(
+        run_id,
+        "orchestration-reviewer",
+        "loading gemma-4-E4B reviewer base once, then activating each LoRA adapter",
+        "running",
+    )
+    process = subprocess.Popen(
+        command,
+        cwd=PROJECT_ROOT,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=1,
+    )
+    assert process.stdout is not None
+    for raw_line in process.stdout:
+        line = raw_line.rstrip()
+        if not line:
+            continue
+        reviewer = line.split(" ", 1)[0]
+        target = reviewer if reviewer in REVIEWER_IDS else "orchestration-reviewer"
+        publish(run_id, target, line, "running")
+
+    exit_code = process.wait()
+    seen_reviewers = set()
+    if review_path.exists():
+        for record in read_jsonl(review_path):
+            reviewer = record.get("reviewer")
+            if reviewer not in REVIEWER_IDS:
+                continue
+            seen_reviewers.add(reviewer)
+            review = record.get("review") or {}
+            verdict = record.get("review_verdict") or review.get("verdict") or "invalid"
+            status = "blocked" if verdict == "block" else "done"
+            publish(run_id, reviewer, f"verdict: {verdict}", status)
+            for finding in review.get("findings") or []:
+                publish(run_id, reviewer, f"finding: {finding}", status)
+            for check in review.get("missing_checks") or []:
+                publish(run_id, reviewer, f"missing_check: {check}", status)
+            suggested = review.get("suggested_fix")
+            if suggested:
+                publish(run_id, reviewer, f"suggested_fix: {suggested}", status)
+            if not record.get("review_json_valid"):
+                publish(run_id, reviewer, f"raw_response: {record.get('raw_review_response', '')}", "blocked")
+        for reviewer_id in REVIEWER_IDS:
+            if reviewer_id not in seen_reviewers:
+                publish(run_id, reviewer_id, "no review record was produced", "blocked")
+    else:
+        for reviewer_id in REVIEWER_IDS:
+            publish(run_id, reviewer_id, "review output file was not created", "blocked")
+
+    publish(run_id, "orchestration-reviewer", f"reviewer subprocess exited with code {exit_code}", "done" if exit_code == 0 else "blocked")
+
+
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    records = []
+    with path.open("r", encoding="utf-8") as file:
+        for line in file:
+            if line.strip():
+                records.append(json.loads(line))
+    return records
+
+
+def should_skip_path(path: Path) -> bool:
+    parts = set(path.parts)
+    if parts & SKIP_DIRS:
+        return True
+    name = path.name
+    return any(fnmatch.fnmatch(name, pattern) for pattern in SKIP_FILE_PATTERNS)
+
+
+def repo_files(repo_path: Path) -> list[Path]:
+    files = []
+    for path in repo_path.rglob("*"):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(repo_path)
+        if should_skip_path(rel):
+            continue
+        files.append(rel)
+    return sorted(files, key=lambda item: str(item))
+
+
+def file_score(path: Path) -> int:
+    value = str(path)
+    name = path.name
+    score = 0
+    if name in {
+        "package.json",
+        "pyproject.toml",
+        "next.config.ts",
+        "vite.config.ts",
+        "tsconfig.json",
+        "Dockerfile",
+        "docker-compose.yml",
+        ".gitlab-ci.yml",
+    }:
+        score += 100
+    if re.search(r"(^|/)(app|pages|src|components|routes|api|server|lib|tests?)(/|$)", value):
+        score += 60
+    if name.lower() in {"readme.md", "agents.md"}:
+        score += 35
+    if path.suffix in {".ts", ".tsx", ".vue", ".js", ".jsx", ".py", ".css", ".md", ".json", ".yml", ".yaml"}:
+        score += 20
+    if "test" in value.lower() or "spec" in value.lower():
+        score += 25
+    if any(segment in value.lower() for segment in ("privacy", "terms", "layout", "page", "project", "portfolio")):
+        score += 15
+    depth = len(path.parts)
+    score -= max(0, depth - 3) * 3
+    return score
+
+
+def build_repo_inventory(repo_path: Path) -> dict[str, Any]:
+    files = repo_files(repo_path)
+    selected = []
+    total_bytes = 0
+    for rel in sorted(files, key=lambda item: (-file_score(item), str(item))):
+        size = (repo_path / rel).stat().st_size
+        if size > REVIEW_MAX_FILE_BYTES:
+            continue
+        if total_bytes + size > REVIEW_MAX_TOTAL_BYTES:
+            continue
+        selected.append(rel)
+        total_bytes += size
+        if len(selected) >= REVIEW_MAX_FILES:
+            break
+
+    package_scripts: dict[str, Any] = {}
+    package_path = repo_path / "package.json"
+    if package_path.exists() and package_path.stat().st_size <= REVIEW_MAX_FILE_BYTES:
+        try:
+            package_scripts = json.loads(package_path.read_text(encoding="utf-8")).get("scripts", {})
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            package_scripts = {}
+
+    return {
+        "file_count": len(files),
+        "selected_files": [str(path) for path in selected],
+        "selected_bytes": total_bytes,
+        "package_scripts": package_scripts,
+        "top_level_files": [str(path) for path in files if len(path.parts) == 1][:50],
+    }
+
+
+def create_review_bundle(repo_path: Path, run_id: str) -> tuple[Path, dict[str, Any]]:
+    run_dir = PROJECT_ROOT / "logs" / "ui-runs" / run_id
+    bundle = run_dir / "review-bundle"
+    if bundle.exists():
+        shutil.rmtree(bundle)
+    bundle.mkdir(parents=True, exist_ok=True)
+
+    inventory = build_repo_inventory(repo_path)
+    for value in inventory["selected_files"]:
+        source = repo_path / value
+        target = bundle / value
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+    map_text = [
+        "# Repo Review Bundle",
+        "",
+        f"Original repo: {repo_path}",
+        f"Indexed files: {inventory['file_count']}",
+        f"Selected files: {len(inventory['selected_files'])}",
+        f"Selected bytes: {inventory['selected_bytes']}",
+        "",
+        "## Package Scripts",
+        json.dumps(inventory["package_scripts"], indent=2, sort_keys=True),
+        "",
+        "## Selected Files",
+        *[f"- {path}" for path in inventory["selected_files"]],
+        "",
+        "## Top-Level Files",
+        *[f"- {path}" for path in inventory["top_level_files"]],
+    ]
+    (bundle / "REPO_MAP.md").write_text("\n".join(map_text) + "\n", encoding="utf-8")
+    return bundle, inventory
+
+
+def codex_reviewer_prompt(reviewer_id: str, request: str, context: str, inventory: dict[str, Any]) -> str:
+    specialist = CODEX_SPECIALISTS[reviewer_id]
+    return f"""
+You are the {specialist['title']} for a staged repository review.
+
+Review only the files present in this bounded review bundle. Do not modify files. Do not run dependency installs.
+Focus: {specialist['focus']}.
+
+User request:
+{request.strip()}
+
+Additional context:
+{context.strip() or '(none)'}
+
+Bundle limits:
+- Original repo indexed files: {inventory['file_count']}
+- Selected files in this pass: {len(inventory['selected_files'])}
+- Selected bytes in this pass: {inventory['selected_bytes']}
+
+Return findings first, ordered by severity. Each finding must include:
+- severity: block/high/medium/low
+- file path and line reference where possible
+- why it matters
+- reproduction or verification step
+- recommended fix
+
+If the bundle is insufficient for a claim, put it under "Additional context requests" and request up to 5 exact file paths. Do not speculate.
+""".strip()
+
+
+def codex_synthesis_prompt(request: str, context: str, inventory: dict[str, Any], reviewer_outputs: dict[str, str]) -> str:
+    reviews = "\n\n".join(
+        f"## {reviewer_id}\n{output[-12_000:] or '(no output)'}"
+        for reviewer_id, output in reviewer_outputs.items()
+    )
+    return f"""
+You are the final senior reviewer synthesizing staged specialist reviews.
+
+Do not modify files. Use only REPO_MAP.md, the selected files in this bundle, and the specialist outputs below.
+
+User request:
+{request.strip()}
+
+Additional context:
+{context.strip() or '(none)'}
+
+Bundle summary:
+- Original repo indexed files: {inventory['file_count']}
+- Selected files: {len(inventory['selected_files'])}
+- Selected bytes: {inventory['selected_bytes']}
+
+Specialist outputs:
+{reviews}
+
+Produce a concise final review:
+1. Findings first, deduped and ranked by severity.
+2. Include file paths and line references where available.
+3. Include reproduction/verification steps.
+4. Include missing checks.
+5. Include "Additional context needed" only for claims that cannot be verified from this staged bundle.
+""".strip()
+
+
+def run_staged_repo_review(run_id: str, payload: dict[str, Any], repo_path: Path) -> None:
+    request = str(payload.get("request") or "")
+    context = str(payload.get("context") or "")
+    publish(run_id, "codex", "staged repo-review mode: inventory -> bounded bundle -> Codex specialists -> synthesis", "running")
+    bundle, inventory = create_review_bundle(repo_path, run_id)
+    publish(run_id, "codex", f"original repo: {repo_path}", "running")
+    publish(run_id, "codex", f"review bundle: {bundle}", "running")
+    publish(run_id, "codex", f"selected {len(inventory['selected_files'])}/{inventory['file_count']} files, {inventory['selected_bytes']} bytes", "running")
+    for path in inventory["selected_files"]:
+        publish(run_id, "codex", f"bundle_file: {path}", "running")
+
+    reviewer_outputs: dict[str, str] = {}
+    for reviewer_id in CODEX_SPECIALISTS:
+        prompt = codex_reviewer_prompt(reviewer_id, request, context, inventory)
+        exit_code, transcript = stream_codex_prompt(run_id, reviewer_id, bundle, prompt)
+        reviewer_outputs[reviewer_id] = transcript
+        status = "done" if exit_code == 0 else "blocked"
+        publish(run_id, reviewer_id, f"codex reviewer exited with code {exit_code}", status)
+        output_path = PROJECT_ROOT / "logs" / "ui-runs" / run_id / f"{reviewer_id}.md"
+        output_path.write_text(transcript, encoding="utf-8")
+
+    synthesis_prompt = codex_synthesis_prompt(request, context, inventory, reviewer_outputs)
+    exit_code, transcript = stream_codex_prompt(run_id, "codex-synthesis", bundle, synthesis_prompt)
+    status = "done" if exit_code == 0 else "blocked"
+    publish(run_id, "codex-synthesis", f"codex synthesis exited with code {exit_code}", status)
+    output_path = PROJECT_ROOT / "logs" / "ui-runs" / run_id / "codex-synthesis.md"
+    output_path.write_text(transcript, encoding="utf-8")
+
+
+def run_job(run_id: str, payload: dict[str, Any]) -> None:
+    selected_model = payload.get("model") or "codex"
+    agent_id = "codex" if selected_model == "codex" else "assistant-31b"
+    try:
+        repo_target = resolve_repo_target(
+            str(payload.get("repo") or ""),
+            str(payload.get("context") or ""),
+        )
+        repo_path = prepare_repo(repo_target, run_id)
+        publish(run_id, agent_id, f"repo: {repo_path}", "running")
+        if payload.get("mode") == "repo-review":
+            run_staged_repo_review(run_id, payload, repo_path)
+            return
+        if selected_model == "codex":
+            exit_code, transcript = stream_codex(
+                run_id,
+                repo_path,
+                str(payload.get("request") or ""),
+                str(payload.get("context") or ""),
+            )
+        else:
+            exit_code, transcript = stream_gemma(
+                run_id,
+                repo_path,
+                str(payload.get("request") or ""),
+                str(payload.get("context") or ""),
+            )
+        status = "done" if exit_code == 0 else "blocked"
+        publish(run_id, agent_id, f"process exited with code {exit_code}", status)
+        run_reviewers(
+            run_id,
+            transcript,
+            "Codex" if selected_model == "codex" else "Gemma 4 31B",
+            str(payload.get("request") or ""),
+            str(payload.get("context") or ""),
+        )
+    except Exception as exc:
+        publish(run_id, agent_id, f"error: {exc}", "blocked")
+    finally:
+        finish(run_id)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self.send_cors_headers()
+        self.end_headers()
+
+    def do_POST(self) -> None:
+        if self.path != "/api/runs":
+            self.send_error(404)
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length) or b"{}")
+        run_id = uuid.uuid4().hex[:12]
+        with runs_lock:
+            runs[run_id] = RunState()
+        threading.Thread(target=run_job, args=(run_id, payload), daemon=True).start()
+        self.send_json({"runId": run_id})
+
+    def do_GET(self) -> None:
+        match = re.fullmatch(r"/api/runs/([A-Za-z0-9]+)/events", self.path)
+        if not match:
+            self.send_error(404)
+            return
+        run_id = match.group(1)
+        with runs_lock:
+            state = runs.get(run_id)
+        if state is None:
+            self.send_error(404)
+            return
+
+        subscriber = state.subscribe()
+        self.send_response(200)
+        self.send_cors_headers()
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        try:
+            while True:
+                event = subscriber.get()
+                self.wfile.write(f"data: {json.dumps(event)}\n\n".encode("utf-8"))
+                self.wfile.flush()
+                if event.get("done"):
+                    break
+        finally:
+            state.unsubscribe(subscriber)
+
+    def send_json(self, value: dict[str, Any]) -> None:
+        body = json.dumps(value).encode("utf-8")
+        self.send_response(200)
+        self.send_cors_headers()
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_cors_headers(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8787)
+    args = parser.parse_args()
+    if shutil.which("codex") is None:
+        raise RuntimeError("codex CLI was not found on PATH")
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"agent console server listening on http://{args.host}:{args.port}", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

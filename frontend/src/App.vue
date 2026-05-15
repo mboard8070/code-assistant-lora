@@ -1,0 +1,379 @@
+<script setup lang="ts">
+import { computed, nextTick, reactive, ref } from 'vue'
+
+type AgentStatus = 'idle' | 'queued' | 'running' | 'blocked' | 'done'
+
+interface Agent {
+  id: string
+  title: string
+  role: string
+  command: string
+  status: AgentStatus
+  lines: string[]
+}
+
+const agentSeeds: Omit<Agent, 'status' | 'lines'>[] = [
+  {
+    id: 'codex',
+    title: 'Codex',
+    role: 'Interactive coding agent and integration lead',
+    command: 'codex agent endpoint',
+  },
+  {
+    id: 'assistant-31b',
+    title: '31B Assistant',
+    role: 'Main patch author',
+    command: 'gemma-4-31b-code-style-lora-run-016',
+  },
+  {
+    id: 'python-reviewer',
+    title: 'Python',
+    role: 'Backend boundaries, startup config, provider failures',
+    command: 'python-reviewer adapter',
+  },
+  {
+    id: 'react-reviewer',
+    title: 'React',
+    role: 'Components, hooks, loading/error UI',
+    command: 'react-reviewer adapter',
+  },
+  {
+    id: 'typescript-reviewer',
+    title: 'TypeScript',
+    role: 'Typed API clients and response contracts',
+    command: 'typescript-reviewer adapter',
+  },
+  {
+    id: 'vue-reviewer',
+    title: 'Vue',
+    role: 'Vue state, component boundaries, Vue Test Utils coverage',
+    command: 'vue-reviewer adapter',
+  },
+  {
+    id: 'sql-reviewer',
+    title: 'SQL',
+    role: 'Postgres, Supabase, RLS, migration safety',
+    command: 'sql-reviewer adapter',
+  },
+  {
+    id: 'docker-ci-reviewer',
+    title: 'Docker/CI',
+    role: 'Runtime secrets, build checks, deployment safety',
+    command: 'docker-ci-reviewer adapter',
+  },
+  {
+    id: 'orchestration-reviewer',
+    title: 'Orchestration',
+    role: 'Retrieval, routing, verifier loop, patch ownership',
+    command: 'orchestration-reviewer adapter',
+  },
+  {
+    id: 'testing-reviewer',
+    title: 'Testing',
+    role: 'Unit/integration/e2e boundary and regression coverage',
+    command: 'testing-reviewer adapter',
+  },
+  {
+    id: 'codex-frontend-reviewer',
+    title: 'Codex Frontend',
+    role: 'High-accuracy frontend and UX review on bounded repo bundle',
+    command: 'codex specialist reviewer',
+  },
+  {
+    id: 'codex-accessibility-reviewer',
+    title: 'Codex A11y',
+    role: 'Keyboard, focus, semantics, reduced motion, and screen-reader review',
+    command: 'codex specialist reviewer',
+  },
+  {
+    id: 'codex-testing-reviewer',
+    title: 'Codex Testing',
+    role: 'Coverage, regression, smoke, and verification review',
+    command: 'codex specialist reviewer',
+  },
+  {
+    id: 'codex-deployment-reviewer',
+    title: 'Codex Deploy',
+    role: 'Build, dependency, asset, CI, and deployment risk review',
+    command: 'codex specialist reviewer',
+  },
+  {
+    id: 'codex-synthesis',
+    title: 'Codex Synthesis',
+    role: 'Final deduped senior review summary',
+    command: 'codex final synthesis',
+  },
+]
+
+const request = ref('')
+const repoContext = ref('')
+const repoTarget = ref('/home/mboard76/nvidia-workbench/code-assistant-lora')
+const runId = ref('idle')
+const selectedPrimaryId = ref<'codex' | 'assistant-31b'>('codex')
+const runMode = ref<'build' | 'repo-review'>('build')
+const activeAgentId = ref('codex')
+const terminalEls = ref<Record<string, HTMLElement | null>>({})
+let eventStream: EventSource | null = null
+const agents = reactive<Agent[]>(
+  agentSeeds.map((agent) => ({
+    ...agent,
+    status: 'idle',
+    lines: ['$ waiting for request'],
+  })),
+)
+
+const activeAgent = computed(() => agents.find((agent) => agent.id === activeAgentId.value) ?? agents[0])
+const primaryAgents = computed(() => agents.slice(0, 2))
+const selectedPrimaryAgent = computed(
+  () => primaryAgents.value.find((agent) => agent.id === selectedPrimaryId.value) ?? agents[0],
+)
+const reviewerAgents = computed(() => agents.slice(2))
+const localReviewerAgents = computed(() => reviewerAgents.value.filter((agent) => !agent.id.startsWith('codex-')))
+const codexReviewerAgents = computed(() => reviewerAgents.value.filter((agent) => agent.id.startsWith('codex-')))
+const visibleReviewers = computed(() => (runMode.value === 'repo-review' ? codexReviewerAgents.value : localReviewerAgents.value))
+const visibleAgents = computed(() => [selectedPrimaryAgent.value, ...visibleReviewers.value])
+const completedCount = computed(() => visibleAgents.value.filter((agent) => agent.status === 'done').length)
+const runningCount = computed(() => visibleAgents.value.filter((agent) => agent.status === 'running').length)
+
+function reviewerPhase(status: AgentStatus) {
+  if (status === 'running') {
+    return 'reviewing'
+  }
+  if (status === 'done' || status === 'blocked') {
+    return 'complete'
+  }
+  return 'waiting'
+}
+
+function stamp() {
+  return new Date().toLocaleTimeString([], { hour12: false })
+}
+
+function resetAgents() {
+  for (const agent of agents) {
+    agent.status = 'idle'
+    agent.lines = ['$ waiting for request']
+  }
+}
+
+function append(agent: Agent, line: string) {
+  agent.lines.push(`[${stamp()}] ${line}`)
+  void scrollAgent(agent.id)
+}
+
+function setTerminalRef(agentId: string, element: unknown) {
+  terminalEls.value[agentId] = element instanceof HTMLElement ? element : null
+}
+
+async function scrollAgent(agentId: string) {
+  await nextTick()
+  const terminal = terminalEls.value[agentId]
+  if (terminal) {
+    terminal.scrollTop = terminal.scrollHeight
+  }
+}
+
+function selectPrimary(agentId: string) {
+  if (agentId === 'codex' || agentId === 'assistant-31b') {
+    selectedPrimaryId.value = agentId
+    activeAgentId.value = agentId
+    void scrollAgent(agentId)
+  }
+}
+
+function startRun() {
+  void submitRun()
+}
+
+async function submitRun() {
+  const task = request.value.trim()
+  if (!task) {
+    runId.value = 'missing request'
+    return
+  }
+
+  resetAgents()
+  runId.value = `run-${Date.now().toString().slice(-6)}`
+  activeAgentId.value = selectedPrimaryId.value
+
+  const primary = selectedPrimaryAgent.value
+  primary.status = 'queued'
+  primary.lines = [`$ submit ${selectedPrimaryId.value} ${runId.value}`, `[${stamp()}] waiting for backend`]
+  void scrollAgent(primary.id)
+  for (const agent of visibleReviewers.value) {
+    agent.status = 'queued'
+    agent.lines = [
+      `$ watch ${agent.id}`,
+      `[${stamp()}] ${runMode.value === 'repo-review' ? 'waiting for bounded review bundle' : 'waiting for candidate handoff'}`,
+    ]
+    void scrollAgent(agent.id)
+  }
+
+  eventStream?.close()
+
+  try {
+    const response = await fetch(`${apiBase()}/api/runs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: selectedPrimaryId.value === 'codex' ? 'codex' : 'gemma',
+        repo: repoTarget.value,
+        request: task,
+        context: repoContext.value,
+        mode: runMode.value,
+      }),
+    })
+    if (!response.ok) {
+      throw new Error(`backend returned ${response.status}`)
+    }
+    const body = (await response.json()) as { runId: string }
+    runId.value = body.runId
+    eventStream = new EventSource(`${apiBase()}/api/runs/${body.runId}/events`)
+    eventStream.onmessage = (event) => {
+      const payload = JSON.parse(event.data) as {
+        agentId?: string
+        line?: string
+        status?: AgentStatus
+        done?: boolean
+      }
+      if (payload.done) {
+        eventStream?.close()
+        eventStream = null
+        return
+      }
+      if (!payload.agentId || !payload.line) {
+        return
+      }
+      const agent = agents.find((item) => item.id === payload.agentId)
+      if (!agent) {
+        return
+      }
+      if (payload.status) {
+        agent.status = payload.status
+      }
+      append(agent, payload.line)
+    }
+    eventStream.onerror = () => {
+      append(primary, 'event stream disconnected')
+      primary.status = primary.status === 'done' ? 'done' : 'blocked'
+      eventStream?.close()
+      eventStream = null
+    }
+  } catch (error) {
+    append(primary, `backend error: ${error instanceof Error ? error.message : String(error)}`)
+    primary.status = 'blocked'
+  }
+}
+
+function apiBase() {
+  const protocol = window.location.protocol
+  return `${protocol}//${window.location.hostname}:8787`
+}
+</script>
+
+<template>
+  <main class="shell">
+    <section class="topbar">
+      <div>
+        <p class="eyebrow">code-assistant-lora</p>
+        <h1>Multi-Agent Console</h1>
+      </div>
+      <div class="run-strip">
+        <span>{{ runId }}</span>
+        <span>{{ runningCount }} running</span>
+        <span>{{ completedCount }}/{{ visibleAgents.length }} done</span>
+      </div>
+    </section>
+
+    <section class="workspace">
+      <section class="assistant-rail">
+        <form class="request-panel" @submit.prevent="startRun">
+          <div class="model-switch" aria-label="Primary model">
+            <button
+              v-for="agent in primaryAgents"
+              :key="agent.id"
+              :class="{ selected: selectedPrimaryId === agent.id }"
+              type="button"
+              @click="selectPrimary(agent.id)"
+            >
+              {{ agent.title }}
+            </button>
+          </div>
+          <div class="model-switch" aria-label="Run mode">
+            <button
+              :class="{ selected: runMode === 'build' }"
+              type="button"
+              @click="runMode = 'build'"
+            >
+              Build
+            </button>
+            <button
+              :class="{ selected: runMode === 'repo-review' }"
+              type="button"
+              @click="runMode = 'repo-review'"
+            >
+              Repo Review
+            </button>
+          </div>
+          <label>
+            Repo
+            <input
+              v-model="repoTarget"
+              placeholder="/path/to/repo or https://git-host/repo.git"
+            />
+          </label>
+          <label>
+            Request
+            <textarea
+              v-model="request"
+              rows="4"
+              placeholder="Build the app..."
+            />
+          </label>
+          <label>
+            Context
+            <textarea
+              v-model="repoContext"
+              rows="3"
+              placeholder="Relevant files, checks, or diff."
+            />
+          </label>
+          <button type="submit">Submit</button>
+        </form>
+
+        <section class="assistant-terminal">
+          <article class="primary-terminal active">
+            <div class="terminal-title">
+              <div>
+                <span class="dot" :class="selectedPrimaryAgent.status" />
+                <strong>{{ selectedPrimaryAgent.title }}</strong>
+              </div>
+              <code>{{ selectedPrimaryAgent.command }}</code>
+            </div>
+            <pre :ref="(element) => setTerminalRef(selectedPrimaryAgent.id, element)">{{ selectedPrimaryAgent.lines.join('\n') }}</pre>
+          </article>
+        </section>
+      </section>
+
+      <section class="reviewer-grid">
+        <button
+          v-for="agent in visibleReviewers"
+          :key="agent.id"
+          class="terminal-card"
+          :class="{ active: agent.id === activeAgentId }"
+          type="button"
+          @click="activeAgentId = agent.id"
+        >
+          <div class="terminal-title">
+            <div>
+              <span class="dot" :class="agent.status" />
+              <strong>{{ agent.title }}</strong>
+              <span class="phase" :class="agent.status">{{ reviewerPhase(agent.status) }}</span>
+            </div>
+          </div>
+          <pre :ref="(element) => setTerminalRef(agent.id, element)">{{ agent.lines.join('\n') }}</pre>
+        </button>
+      </section>
+    </section>
+  </main>
+</template>

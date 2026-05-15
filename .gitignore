@@ -21,6 +21,8 @@ data/curated/*.local.jsonl
 
 # Model outputs/checkpoints.
 outputs/
+.agent-workspaces/
+logs/ui-runs/
 checkpoints/
 wandb/
 runs/
