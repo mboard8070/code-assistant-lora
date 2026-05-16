@@ -6,7 +6,6 @@ import random
 from pathlib import Path
 from typing import Any
 
-
 SYSTEM_PROMPT = (
     "You are a language-specific code reviewer. Review the proposed change against "
     "the provided task and repository context. Give concise, concrete findings and "

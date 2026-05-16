@@ -9,7 +9,6 @@ import gradio as gr
 
 from code_assistant_lora.build_sft import load_records, to_messages, write_jsonl
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CURATED_DIR = PROJECT_ROOT / "data" / "curated"
 PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"

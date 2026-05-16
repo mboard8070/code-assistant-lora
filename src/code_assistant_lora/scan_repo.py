@@ -5,7 +5,6 @@ import json
 import re
 from pathlib import Path
 
-
 DEFAULT_EXTENSIONS = {
     ".py",
     ".ts",

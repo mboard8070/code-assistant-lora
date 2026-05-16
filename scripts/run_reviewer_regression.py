@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from code_assistant_lora.cli import review_diff
+from code_assistant_lora.cli import review_diff  # noqa: E402
 
 
 def load_fixture(path: Path) -> dict:

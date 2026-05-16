@@ -5,7 +5,6 @@ import json
 import random
 from pathlib import Path
 
-
 SYSTEM_PROMPT = (
     "You are a code assistant trained to follow repository conventions, explain tradeoffs, "
     "and produce maintainable changes grounded in the provided context."
