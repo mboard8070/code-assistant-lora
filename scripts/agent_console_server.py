@@ -84,6 +84,7 @@ REVIEW_MAX_FILE_BYTES = 25_000
 REVIEW_MAX_TOTAL_BYTES = 140_000
 MAX_PARALLEL_CLOUD_REVIEWERS = 3
 MAX_REVIEW_SPINS = 2
+CHECK_TIMEOUT_SECONDS = 300
 
 CODEX_SPECIALISTS = {
     "codex-frontend-reviewer": {
@@ -263,6 +264,129 @@ def resolve_repo_target(repo: str, context: str) -> str:
     if context_repo and (not repo_value or Path(repo_value).expanduser().resolve() == PROJECT_ROOT):
         return context_repo
     return repo_value
+
+
+def run_command(
+    run_id: str,
+    agent_id: str,
+    cwd: Path,
+    command: list[str],
+    timeout_seconds: int = CHECK_TIMEOUT_SECONDS,
+) -> tuple[int, str]:
+    publish(run_id, agent_id, f"$ {' '.join(command)}", "running")
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=cwd,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=timeout_seconds,
+        )
+    except subprocess.TimeoutExpired as exc:
+        output = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
+        publish(run_id, agent_id, f"timeout after {timeout_seconds}s", "blocked")
+        if output.strip():
+            publish(run_id, agent_id, output.strip()[-4000:], "blocked")
+        return 124, output
+    output = completed.stdout or ""
+    if output.strip():
+        publish(run_id, agent_id, output.strip()[-4000:], "running" if completed.returncode == 0 else "blocked")
+    publish(run_id, agent_id, f"command exited with code {completed.returncode}", "done" if completed.returncode == 0 else "blocked")
+    return completed.returncode, output
+
+
+def git_output(repo_path: Path, *args: str) -> str:
+    completed = subprocess.run(
+        ["git", *args],
+        cwd=repo_path,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
+    return completed.stdout.strip()
+
+
+def package_scripts(repo_path: Path) -> dict[str, Any]:
+    package_path = repo_path / "package.json"
+    if not package_path.exists():
+        return {}
+    try:
+        package = json.loads(package_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return {}
+    scripts = package.get("scripts")
+    return scripts if isinstance(scripts, dict) else {}
+
+
+def run_package_checks(run_id: str, repo_path: Path) -> bool:
+    scripts = package_scripts(repo_path)
+    if not scripts:
+        publish(run_id, "orchestration-reviewer", "git automation: no package.json scripts to run", "running")
+        return True
+    checks: list[list[str]] = []
+    if "test" in scripts:
+        checks.append(["npm", "test"])
+    if "test:e2e" in scripts:
+        checks.append(["npm", "run", "test:e2e"])
+    if "build" in scripts:
+        checks.append(["npm", "run", "build"])
+    if not checks:
+        publish(run_id, "orchestration-reviewer", "git automation: no test/build scripts found", "running")
+        return True
+    for command in checks:
+        exit_code, _output = run_command(run_id, "orchestration-reviewer", repo_path, command)
+        if exit_code != 0:
+            publish(run_id, "orchestration-reviewer", "git automation: stopped before commit because checks failed", "blocked")
+            return False
+    return True
+
+
+def commit_message_from_request(request: str) -> str:
+    cleaned = re.sub(r"\s+", " ", request.strip())
+    if not cleaned:
+        return "Apply agent generated changes"
+    cleaned = cleaned.rstrip(".")
+    words = cleaned.split(" ")
+    short = " ".join(words[:8])
+    if len(short) > 72:
+        short = short[:69].rstrip() + "..."
+    return short[:1].upper() + short[1:]
+
+
+def auto_commit_and_push(run_id: str, repo_path: Path, request: str) -> None:
+    if not (repo_path / ".git").exists():
+        publish(run_id, "orchestration-reviewer", "git automation: skipped, workspace is not a git repo", "blocked")
+        return
+    status = git_output(repo_path, "status", "--short")
+    if not status:
+        publish(run_id, "orchestration-reviewer", "git automation: no changes to commit", "done")
+        return
+    remote = git_output(repo_path, "remote", "get-url", "origin")
+    if not remote:
+        publish(run_id, "orchestration-reviewer", "git automation: skipped, no origin remote", "blocked")
+        return
+    branch = git_output(repo_path, "branch", "--show-current") or "main"
+    publish(run_id, "orchestration-reviewer", f"git automation: preparing push to {remote} ({branch})", "running")
+    if not run_package_checks(run_id, repo_path):
+        return
+    exit_code, _output = run_command(run_id, "orchestration-reviewer", repo_path, ["git", "add", "-A"])
+    if exit_code != 0:
+        return
+    status = git_output(repo_path, "status", "--short")
+    if not status:
+        publish(run_id, "orchestration-reviewer", "git automation: checks produced no committable changes", "done")
+        return
+    message = commit_message_from_request(request)
+    exit_code, _output = run_command(run_id, "orchestration-reviewer", repo_path, ["git", "commit", "-m", message])
+    if exit_code != 0:
+        return
+    commit_hash = git_output(repo_path, "rev-parse", "--short", "HEAD")
+    publish(run_id, "orchestration-reviewer", f"git automation: committed {commit_hash}", "done")
+    exit_code, _output = run_command(run_id, "orchestration-reviewer", repo_path, ["git", "push", "origin", branch], timeout_seconds=600)
+    if exit_code == 0:
+        publish(run_id, "orchestration-reviewer", f"git automation: pushed {commit_hash} to {branch}", "done")
 
 
 def stream_codex(run_id: str, repo_path: Path, request: str, context: str) -> tuple[int, str]:
@@ -1081,6 +1205,7 @@ def run_job(run_id: str, payload: dict[str, Any]) -> None:
             source_model = f"Codex revision spin {review_spin}"
             if revision_code != 0:
                 break
+        auto_commit_and_push(run_id, repo_path, request)
     except Exception as exc:
         publish(run_id, agent_id, f"error: {exc}", "blocked")
     finally:
