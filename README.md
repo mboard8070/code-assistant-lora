@@ -54,18 +54,20 @@ artifacts/code-assistant/test-*.log
 
 ## CI/CD
 
-The repository includes GitHub Actions for:
+The repository includes GitHub Actions and Jenkins pipeline support for:
 
 - linting and unit tests
 - deterministic reviewer checks
 - reviewer regression fixtures
 - code-assistant artifacts for CI review/test output
 
-Workflows:
+Workflows and CI entry points:
 
 ```text
 .github/workflows/ci.yml
 .github/workflows/reviewer-eval.yml
+Jenkinsfile
+docs/jenkins.md
 ```
 
 Regression fixtures live in:
