@@ -3,6 +3,14 @@ import { computed, nextTick, reactive, ref } from 'vue'
 
 type AgentStatus = 'idle' | 'queued' | 'running' | 'blocked' | 'done'
 type ReviewerMode = 'local' | 'cloud'
+type ReviewVerdict = 'approve' | 'revise' | 'block' | 'invalid'
+
+interface ReviewSummary {
+  verdict: ReviewVerdict
+  findings: string[]
+  missing_checks: string[]
+  suggested_fix: string
+}
 
 interface Agent {
   id: string
@@ -11,9 +19,10 @@ interface Agent {
   command: string
   status: AgentStatus
   lines: string[]
+  review: ReviewSummary | null
 }
 
-const agentSeeds: Omit<Agent, 'status' | 'lines'>[] = [
+const agentSeeds: Omit<Agent, 'status' | 'lines' | 'review'>[] = [
   {
     id: 'codex',
     title: 'Codex',
@@ -120,6 +129,7 @@ const agents = reactive<Agent[]>(
     ...agent,
     status: 'idle',
     lines: ['$ waiting for request'],
+    review: null,
   })),
 )
 const reviewerModes = reactive<Record<string, ReviewerMode>>({
@@ -145,6 +155,10 @@ const visibleReviewers = computed(() => (runMode.value === 'repo-review' ? codex
 const visibleAgents = computed(() => [selectedPrimaryAgent.value, ...visibleReviewers.value])
 const completedCount = computed(() => visibleAgents.value.filter((agent) => agent.status === 'done').length)
 const runningCount = computed(() => visibleAgents.value.filter((agent) => agent.status === 'running').length)
+const reviseCount = computed(
+  () => visibleReviewers.value.filter((agent) => agent.review?.verdict === 'revise' || agent.review?.verdict === 'block').length,
+)
+const reviewSummaries = computed(() => visibleReviewers.value.filter((agent) => agent.review))
 
 function reviewerPhase(status: AgentStatus) {
   if (status === 'running') {
@@ -154,6 +168,14 @@ function reviewerPhase(status: AgentStatus) {
     return 'complete'
   }
   return 'waiting'
+}
+
+function verdictLabel(agent: Agent) {
+  return agent.review?.verdict ?? reviewerPhase(agent.status)
+}
+
+function verdictClass(agent: Agent) {
+  return agent.review?.verdict ?? agent.status
 }
 
 function reviewerMode(agentId: string) {
@@ -172,6 +194,7 @@ function resetAgents() {
   for (const agent of agents) {
     agent.status = 'idle'
     agent.lines = ['$ waiting for request']
+    agent.review = null
   }
 }
 
@@ -254,6 +277,7 @@ async function submitRun() {
         agentId?: string
         line?: string
         status?: AgentStatus
+        review?: ReviewSummary
         done?: boolean
       }
       if (payload.done) {
@@ -261,7 +285,7 @@ async function submitRun() {
         eventStream = null
         return
       }
-      if (!payload.agentId || !payload.line) {
+      if (!payload.agentId || (!payload.line && !payload.review)) {
         return
       }
       const agent = agents.find((item) => item.id === payload.agentId)
@@ -271,7 +295,12 @@ async function submitRun() {
       if (payload.status) {
         agent.status = payload.status
       }
-      append(agent, payload.line)
+      if (payload.review) {
+        agent.review = payload.review
+      }
+      if (payload.line) {
+        append(agent, payload.line)
+      }
     }
     eventStream.onerror = () => {
       append(primary, 'event stream disconnected')
@@ -301,6 +330,7 @@ function apiBase() {
       <div class="run-strip">
         <span>{{ runId }}</span>
         <span>{{ runningCount }} running</span>
+        <span>{{ reviseCount }} revise</span>
         <span>{{ completedCount }}/{{ visibleAgents.length }} done</span>
       </div>
     </section>
@@ -376,6 +406,29 @@ function apiBase() {
       </section>
 
       <section class="reviewer-grid">
+        <article class="summary-card">
+          <div class="summary-title">
+            <strong>Review Summary</strong>
+            <span>{{ reviewSummaries.length }}/{{ visibleReviewers.length }}</span>
+          </div>
+          <div v-if="reviewSummaries.length" class="summary-list">
+            <section
+              v-for="agent in reviewSummaries"
+              :key="agent.id"
+              class="summary-item"
+              :class="agent.review?.verdict"
+            >
+              <div>
+                <strong>{{ agent.title }}</strong>
+                <span>{{ agent.review?.verdict }}</span>
+              </div>
+              <p v-if="agent.review?.findings[0]">{{ agent.review.findings[0] }}</p>
+              <p v-else-if="agent.review?.suggested_fix">{{ agent.review.suggested_fix }}</p>
+              <p v-else>No blocking findings.</p>
+            </section>
+          </div>
+          <p v-else class="summary-empty">Reviewer verdicts will appear here as they finish.</p>
+        </article>
         <article
           v-for="agent in visibleReviewers"
           :key="agent.id"
@@ -387,7 +440,7 @@ function apiBase() {
             <div>
               <span class="dot" :class="agent.status" />
               <strong>{{ agent.title }}</strong>
-              <span class="phase" :class="agent.status">{{ reviewerPhase(agent.status) }}</span>
+              <span class="phase" :class="verdictClass(agent)">{{ verdictLabel(agent) }}</span>
             </div>
             <div v-if="runMode === 'build'" class="reviewer-mode" aria-label="Reviewer model">
               <button
@@ -407,6 +460,15 @@ function apiBase() {
             </div>
             <code v-else>Cloud</code>
           </div>
+          <section v-if="agent.review" class="review-verdict" :class="agent.review.verdict">
+            <div class="verdict-row">
+              <strong>{{ agent.review.verdict }}</strong>
+              <span>{{ agent.review.findings.length }} findings</span>
+              <span>{{ agent.review.missing_checks.length }} checks</span>
+            </div>
+            <p v-if="agent.review.findings[0]">{{ agent.review.findings[0] }}</p>
+            <p v-else-if="agent.review.suggested_fix">{{ agent.review.suggested_fix }}</p>
+          </section>
           <pre :ref="(element) => setTerminalRef(agent.id, element)">{{ agent.lines.join('\n') }}</pre>
         </article>
       </section>

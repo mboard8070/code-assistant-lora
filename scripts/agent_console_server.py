@@ -82,6 +82,8 @@ SKIP_FILE_PATTERNS = [
 REVIEW_MAX_FILES = 20
 REVIEW_MAX_FILE_BYTES = 25_000
 REVIEW_MAX_TOTAL_BYTES = 140_000
+MAX_PARALLEL_CLOUD_REVIEWERS = 3
+MAX_REVIEW_SPINS = 2
 
 CODEX_SPECIALISTS = {
     "codex-frontend-reviewer": {
@@ -186,6 +188,15 @@ def publish(run_id: str, agent_id: str, line: str, status: str | None = None) ->
     with runs_lock:
         state = runs[run_id]
     event: dict[str, Any] = {"agentId": agent_id, "line": line}
+    if status:
+        event["status"] = status
+    state.publish(event)
+
+
+def publish_review(run_id: str, agent_id: str, review: dict[str, Any], status: str | None = None) -> None:
+    with runs_lock:
+        state = runs[run_id]
+    event: dict[str, Any] = {"agentId": agent_id, "review": review}
     if status:
         event["status"] = status
     state.publish(event)
@@ -328,6 +339,44 @@ def stream_codex_prompt(
     return process.wait(), "\n".join(transcript)
 
 
+def run_cloud_reviewers_parallel(
+    jobs: list[tuple[str, Path, str, Path]],
+    run_id: str,
+) -> dict[str, tuple[int, str]]:
+    if not jobs:
+        return {}
+    results: dict[str, tuple[int, str]] = {}
+    results_lock = threading.Lock()
+    job_queue: queue.Queue[tuple[str, Path, str, Path]] = queue.Queue()
+    for job in jobs:
+        job_queue.put(job)
+
+    def worker() -> None:
+        while True:
+            try:
+                agent_id, cwd, prompt, output_path = job_queue.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                exit_code, transcript = stream_codex_prompt(run_id, agent_id, cwd, prompt)
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                output_path.write_text(transcript, encoding="utf-8")
+                with results_lock:
+                    results[agent_id] = (exit_code, transcript)
+            finally:
+                job_queue.task_done()
+
+    worker_count = min(MAX_PARALLEL_CLOUD_REVIEWERS, len(jobs))
+    publish(run_id, "orchestration-reviewer", f"running {len(jobs)} cloud reviewer(s) with max parallelism {worker_count}", "running")
+    threads = [threading.Thread(target=worker, daemon=True) for _ in range(worker_count)]
+    for thread in threads:
+        thread.start()
+    job_queue.join()
+    for thread in threads:
+        thread.join()
+    return results
+
+
 def format_codex_line(line: str) -> str:
     try:
         event = json.loads(line)
@@ -340,6 +389,115 @@ def format_codex_line(line: str) -> str:
     if "content" in event and isinstance(event["content"], str):
         return f"{event_type}: {event['content']}"
     return json.dumps(event, ensure_ascii=False)
+
+
+def normalize_review(review: dict[str, Any], default_verdict: str = "invalid") -> dict[str, Any]:
+    verdict = str(review.get("verdict") or default_verdict).lower()
+    if verdict not in {"approve", "revise", "block", "invalid"}:
+        verdict = "invalid"
+    findings = review.get("findings") if isinstance(review.get("findings"), list) else []
+    missing_checks = review.get("missing_checks") if isinstance(review.get("missing_checks"), list) else []
+    suggested_fix = review.get("suggested_fix")
+    return {
+        "verdict": verdict,
+        "findings": [str(item) for item in findings],
+        "missing_checks": [str(item) for item in missing_checks],
+        "suggested_fix": str(suggested_fix) if suggested_fix else "",
+    }
+
+
+def review_status(verdict: str) -> str:
+    return "blocked" if verdict in {"block", "invalid"} else "done"
+
+
+def publish_review_summary(run_id: str, reviewer_id: str, review: dict[str, Any]) -> None:
+    status = review_status(str(review.get("verdict") or "invalid"))
+    publish_review(run_id, reviewer_id, review, status)
+    publish(run_id, reviewer_id, f"verdict: {review['verdict']}", status)
+    for finding in review.get("findings") or []:
+        publish(run_id, reviewer_id, f"finding: {finding}", status)
+    for check in review.get("missing_checks") or []:
+        publish(run_id, reviewer_id, f"missing_check: {check}", status)
+    suggested = review.get("suggested_fix")
+    if suggested:
+        publish(run_id, reviewer_id, f"suggested_fix: {suggested}", status)
+
+
+def parse_json_object(text: str) -> dict[str, Any] | None:
+    value = text.strip()
+    if not value:
+        return None
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        start = value.find("{")
+        end = value.rfind("}")
+        if start < 0 or end <= start:
+            return None
+        try:
+            parsed = json.loads(value[start : end + 1])
+        except json.JSONDecodeError:
+            return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def extract_cloud_review(transcript: str, exit_code: int) -> dict[str, Any]:
+    texts: list[str] = []
+    for line in transcript.splitlines():
+        parsed = parse_json_object(line)
+        if not parsed:
+            texts.append(line)
+            continue
+        item = parsed.get("item")
+        if isinstance(item, dict) and item.get("type") == "agent_message" and isinstance(item.get("text"), str):
+            texts.append(item["text"])
+        if parsed.get("type") == "agent_message" and isinstance(parsed.get("text"), str):
+            texts.append(parsed["text"])
+        if isinstance(parsed.get("content"), str):
+            texts.append(parsed["content"])
+        if isinstance(parsed.get("message"), str):
+            texts.append(parsed["message"])
+    for text in reversed(texts):
+        review = parse_json_object(text)
+        if review and "verdict" in review:
+            return normalize_review(review)
+    return normalize_review(
+        {
+            "verdict": "invalid" if exit_code == 0 else "block",
+            "findings": ["Reviewer exited without returning parseable review JSON."],
+            "missing_checks": [],
+            "suggested_fix": "Inspect the reviewer transcript for the raw response.",
+        }
+    )
+
+
+def reviews_need_revision(reviews: list[dict[str, Any]]) -> bool:
+    return any(review.get("verdict") in {"revise", "block", "invalid"} for review in reviews)
+
+
+def build_revision_prompt(request: str, context: str, reviews: dict[str, dict[str, Any]]) -> str:
+    review_text = json.dumps(reviews, indent=2, ensure_ascii=False)
+    return f"""
+The first coding pass is complete. Apply the reviewer feedback below in this repository.
+
+Original user request:
+{request.strip()}
+
+Additional context:
+{context.strip() or '(none)'}
+
+Reviewer verdicts and findings:
+{review_text}
+
+Make the minimal code, test, and documentation changes needed to address every `revise`, `block`, or `invalid` verdict. Do not rewrite unrelated code.
+
+Treat reviewer requested check strength literally:
+- If a reviewer asks for a real browser smoke/e2e test, add a real browser runner such as Playwright or an equivalent browser automation setup. Do not rename jsdom/unit tests as e2e.
+- If a reviewer asks for CI coverage, wire the actual required command into CI.
+- If a reviewer asks for a regression test, add a focused test for that exact failure mode.
+
+When finished, run the relevant checks available in the repo and summarize what changed plus any checks that could not run.
+""".strip()
 
 
 def stream_gemma(run_id: str, repo_path: Path, request: str, context: str) -> tuple[int, str]:
@@ -415,7 +573,7 @@ def run_reviewers(
     request: str,
     context: str,
     reviewer_modes: dict[str, str] | None = None,
-) -> None:
+) -> dict[str, dict[str, Any]]:
     run_dir = PROJECT_ROOT / "logs" / "ui-runs" / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
     candidate_path = run_dir / "candidate.jsonl"
@@ -430,6 +588,7 @@ def run_reviewers(
         "response": candidate_response or "No candidate output captured.",
     }
     candidate_path.write_text(json.dumps(candidate, ensure_ascii=False) + "\n", encoding="utf-8")
+    reviews: dict[str, dict[str, Any]] = {}
 
     reviewer_modes = reviewer_modes or {}
     local_reviewers = [
@@ -503,27 +662,39 @@ def run_reviewers(
                 continue
             seen_reviewers.add(reviewer)
             review = record.get("review") or {}
-            verdict = record.get("review_verdict") or review.get("verdict") or "invalid"
-            status = "blocked" if verdict == "block" else "done"
-            publish(run_id, reviewer, f"verdict: {verdict}", status)
-            for finding in review.get("findings") or []:
-                publish(run_id, reviewer, f"finding: {finding}", status)
-            for check in review.get("missing_checks") or []:
-                publish(run_id, reviewer, f"missing_check: {check}", status)
-            suggested = review.get("suggested_fix")
-            if suggested:
-                publish(run_id, reviewer, f"suggested_fix: {suggested}", status)
+            review = normalize_review(review, str(record.get("review_verdict") or "invalid"))
+            reviews[reviewer] = review
+            publish_review_summary(run_id, reviewer, review)
             if not record.get("review_json_valid"):
                 publish(run_id, reviewer, f"raw_response: {record.get('raw_review_response', '')}", "blocked")
         for reviewer_id in local_reviewers:
             if reviewer_id not in seen_reviewers:
-                publish(run_id, reviewer_id, "no review record was produced", "blocked")
+                review = normalize_review(
+                    {
+                        "verdict": "invalid",
+                        "findings": ["No review record was produced."],
+                        "missing_checks": [],
+                        "suggested_fix": "Rerun this reviewer or inspect the local reviewer subprocess output.",
+                    }
+                )
+                reviews[reviewer_id] = review
+                publish_review_summary(run_id, reviewer_id, review)
     else:
         for reviewer_id in local_reviewers:
-            publish(run_id, reviewer_id, "review output file was not created", "blocked")
+            review = normalize_review(
+                {
+                    "verdict": "invalid",
+                    "findings": ["Review output file was not created."],
+                    "missing_checks": [],
+                    "suggested_fix": "Rerun local reviewers after checking adapter startup logs.",
+                }
+            )
+            reviews[reviewer_id] = review
+            publish_review_summary(run_id, reviewer_id, review)
 
     publish(run_id, "orchestration-reviewer", f"reviewer subprocess exited with code {exit_code}", "done" if exit_code == 0 else "blocked")
 
+    cloud_jobs = []
     for reviewer_id in cloud_reviewers:
         prompt = codex_candidate_reviewer_prompt(
             reviewer_id,
@@ -532,11 +703,15 @@ def run_reviewers(
             context,
             candidate_response,
         )
-        cloud_code, transcript = stream_codex_prompt(run_id, reviewer_id, repo_path, prompt)
+        output_path = run_dir / f"{reviewer_id}-cloud.md"
+        cloud_jobs.append((reviewer_id, repo_path, prompt, output_path))
+    for reviewer_id, (cloud_code, transcript) in run_cloud_reviewers_parallel(cloud_jobs, run_id).items():
+        review = extract_cloud_review(transcript, cloud_code)
+        reviews[reviewer_id] = review
+        publish_review_summary(run_id, reviewer_id, review)
         status = "done" if cloud_code == 0 else "blocked"
         publish(run_id, reviewer_id, f"codex cloud reviewer exited with code {cloud_code}", status)
-        output_path = run_dir / f"{reviewer_id}-cloud.md"
-        output_path.write_text(transcript, encoding="utf-8")
+    return reviews
 
 
 def codex_candidate_reviewer_prompt(
@@ -792,15 +967,21 @@ def run_staged_repo_review(run_id: str, payload: dict[str, Any], repo_path: Path
     for path in inventory["selected_files"]:
         publish(run_id, "codex", f"bundle_file: {path}", "running")
 
-    reviewer_outputs: dict[str, str] = {}
+    cloud_jobs = []
+    output_paths: dict[str, Path] = {}
     for reviewer_id in CODEX_SPECIALISTS:
         prompt = codex_reviewer_prompt(reviewer_id, request, context, inventory)
-        exit_code, transcript = stream_codex_prompt(run_id, reviewer_id, bundle, prompt)
+        output_path = PROJECT_ROOT / "logs" / "ui-runs" / run_id / f"{reviewer_id}.md"
+        output_paths[reviewer_id] = output_path
+        cloud_jobs.append((reviewer_id, bundle, prompt, output_path))
+
+    cloud_results = run_cloud_reviewers_parallel(cloud_jobs, run_id)
+    reviewer_outputs: dict[str, str] = {}
+    for reviewer_id in CODEX_SPECIALISTS:
+        exit_code, transcript = cloud_results.get(reviewer_id, (1, ""))
         reviewer_outputs[reviewer_id] = transcript
         status = "done" if exit_code == 0 else "blocked"
         publish(run_id, reviewer_id, f"codex reviewer exited with code {exit_code}", status)
-        output_path = PROJECT_ROOT / "logs" / "ui-runs" / run_id / f"{reviewer_id}.md"
-        output_path.write_text(transcript, encoding="utf-8")
 
     synthesis_prompt = codex_synthesis_prompt(request, context, inventory, reviewer_outputs)
     exit_code, transcript = stream_codex_prompt(run_id, "codex-synthesis", bundle, synthesis_prompt)
@@ -839,15 +1020,67 @@ def run_job(run_id: str, payload: dict[str, Any]) -> None:
             )
         status = "done" if exit_code == 0 else "blocked"
         publish(run_id, agent_id, f"process exited with code {exit_code}", status)
-        run_reviewers(
-            run_id,
-            repo_path,
-            transcript,
-            "Codex" if selected_model == "codex" else "Gemma 4 31B",
-            str(payload.get("request") or ""),
-            str(payload.get("context") or ""),
-            payload.get("reviewerModes") if isinstance(payload.get("reviewerModes"), dict) else None,
-        )
+        request = str(payload.get("request") or "")
+        context = str(payload.get("context") or "")
+        reviewer_modes = payload.get("reviewerModes") if isinstance(payload.get("reviewerModes"), dict) else None
+        source_model = "Codex" if selected_model == "codex" else "Gemma 4 31B"
+        for review_spin in range(1, MAX_REVIEW_SPINS + 1):
+            publish(run_id, "orchestration-reviewer", f"review spin {review_spin}/{MAX_REVIEW_SPINS}", "running")
+            reviews = run_reviewers(
+                run_id,
+                repo_path,
+                transcript,
+                source_model,
+                request,
+                context,
+                reviewer_modes,
+            )
+            failing_reviews = {
+                reviewer_id: review
+                for reviewer_id, review in reviews.items()
+                if review.get("verdict") in {"revise", "block", "invalid"}
+            }
+            if not failing_reviews:
+                publish(run_id, "orchestration-reviewer", f"review spin {review_spin} clean", "done")
+                break
+            if selected_model != "codex":
+                publish(run_id, "orchestration-reviewer", "review fixes require Codex primary model", "blocked")
+                break
+            if review_spin >= MAX_REVIEW_SPINS:
+                publish(
+                    run_id,
+                    "orchestration-reviewer",
+                    f"stopped after {MAX_REVIEW_SPINS} review spins with {len(failing_reviews)} reviewer(s) still requesting changes",
+                    "blocked",
+                )
+                break
+            publish(
+                run_id,
+                "codex",
+                f"injecting review spin {review_spin} verdicts back to coder for revision pass",
+                "queued",
+            )
+            revision_prompt = build_revision_prompt(
+                request,
+                context,
+                failing_reviews,
+            )
+            revision_code, revision_transcript = stream_codex_prompt(
+                run_id,
+                "codex",
+                repo_path,
+                revision_prompt,
+            )
+            publish(
+                run_id,
+                "codex",
+                f"revision pass exited with code {revision_code}",
+                "done" if revision_code == 0 else "blocked",
+            )
+            transcript = revision_transcript or transcript
+            source_model = f"Codex revision spin {review_spin}"
+            if revision_code != 0:
+                break
     except Exception as exc:
         publish(run_id, agent_id, f"error: {exc}", "blocked")
     finally:
