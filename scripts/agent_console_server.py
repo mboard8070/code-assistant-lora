@@ -606,6 +606,65 @@ def extract_cloud_review(transcript: str, exit_code: int) -> dict[str, Any]:
     )
 
 
+def transcript_messages(transcript: str) -> list[str]:
+    texts: list[str] = []
+    for line in transcript.splitlines():
+        parsed = parse_json_object(line)
+        if not parsed:
+            if line.strip():
+                texts.append(line.strip())
+            continue
+        item = parsed.get("item")
+        if isinstance(item, dict) and item.get("type") == "agent_message" and isinstance(item.get("text"), str):
+            texts.append(item["text"])
+        elif parsed.get("type") == "agent_message" and isinstance(parsed.get("text"), str):
+            texts.append(parsed["text"])
+        elif isinstance(parsed.get("content"), str):
+            texts.append(parsed["content"])
+        elif isinstance(parsed.get("message"), str):
+            texts.append(parsed["message"])
+    return texts
+
+
+def extract_repo_review_summary(transcript: str, exit_code: int) -> dict[str, Any]:
+    messages = transcript_messages(transcript)
+    text = messages[-1] if messages else transcript[-4000:]
+    findings: list[str] = []
+    missing_checks: list[str] = []
+    section = ""
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        heading = line.strip("*# ").lower()
+        if heading.startswith("findings"):
+            section = "findings"
+            continue
+        if heading.startswith("missing checks"):
+            section = "missing_checks"
+            continue
+        if heading.startswith("additional context"):
+            section = ""
+            continue
+        cleaned = re.sub(r"^\d+\.\s+", "", line)
+        cleaned = re.sub(r"^[-*]\s+", "", cleaned).strip()
+        if section == "findings" and cleaned:
+            findings.append(cleaned[:500])
+        elif section == "missing_checks" and cleaned:
+            missing_checks.append(cleaned[:300])
+    if not findings and text.strip():
+        findings = [text.strip().splitlines()[0][:500]]
+    verdict = "block" if exit_code != 0 else ("revise" if findings else "approve")
+    return normalize_review(
+        {
+            "verdict": verdict,
+            "findings": findings[:8],
+            "missing_checks": missing_checks[:8],
+            "suggested_fix": "Open the reviewer pane for the full repo-review transcript.",
+        }
+    )
+
+
 def reviews_need_revision(reviews: list[dict[str, Any]]) -> bool:
     return any(review.get("verdict") in {"revise", "block", "invalid"} for review in reviews)
 
@@ -1140,11 +1199,13 @@ def run_staged_repo_review(run_id: str, payload: dict[str, Any], repo_path: Path
     for reviewer_id in CODEX_SPECIALISTS:
         exit_code, transcript = cloud_results.get(reviewer_id, (1, ""))
         reviewer_outputs[reviewer_id] = transcript
+        publish_review_summary(run_id, reviewer_id, extract_repo_review_summary(transcript, exit_code))
         status = "done" if exit_code == 0 else "blocked"
         publish(run_id, reviewer_id, f"codex reviewer exited with code {exit_code}", status)
 
     synthesis_prompt = codex_synthesis_prompt(request, context, inventory, reviewer_outputs)
     exit_code, transcript = stream_codex_prompt(run_id, "codex-synthesis", bundle, synthesis_prompt)
+    publish_review_summary(run_id, "codex-synthesis", extract_repo_review_summary(transcript, exit_code))
     status = "done" if exit_code == 0 else "blocked"
     publish(run_id, "codex-synthesis", f"codex synthesis exited with code {exit_code}", status)
     output_path = PROJECT_ROOT / "logs" / "ui-runs" / run_id / "codex-synthesis.md"

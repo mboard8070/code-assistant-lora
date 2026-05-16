@@ -186,7 +186,15 @@ const runningCount = computed(() => visibleAgents.value.filter((agent) => agent.
 const reviseCount = computed(
   () => visibleReviewers.value.filter((agent) => agent.review?.verdict === 'revise' || agent.review?.verdict === 'block').length,
 )
-const reviewSummaries = computed(() => visibleReviewers.value.filter((agent) => agent.review))
+const reviewSummaries = computed(() =>
+  visibleReviewers.value
+    .filter((agent) => agent.review)
+    .sort((left, right) => {
+      if (left.id === 'codex-synthesis') return -1
+      if (right.id === 'codex-synthesis') return 1
+      return 0
+    }),
+)
 
 function reviewerPhase(status: AgentStatus) {
   if (status === 'running') {
@@ -366,7 +374,6 @@ function apiBase() {
   <main class="shell">
     <section class="topbar">
       <div>
-        <p class="eyebrow">code-assistant-lora</p>
         <h1>Multi-Agent Console</h1>
       </div>
       <div class="run-strip">
