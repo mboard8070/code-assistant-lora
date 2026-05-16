@@ -31,11 +31,14 @@ REVIEWER_IDS = [
     "react-reviewer",
     "typescript-reviewer",
     "vue-reviewer",
+    "cpp-reviewer",
+    "java-reviewer",
     "sql-reviewer",
     "docker-ci-reviewer",
     "orchestration-reviewer",
     "testing-reviewer",
 ]
+CLOUD_ONLY_REVIEWER_IDS = {"cpp-reviewer", "java-reviewer"}
 
 CODEX_REVIEWER_IDS = [
     "codex-frontend-reviewer",
@@ -133,6 +136,14 @@ LOCAL_REVIEWER_FOCUS = {
     "vue-reviewer": (
         "Vue component state, script setup boundaries, scoped styles, async state, component tests, "
         "and Vue-specific UI regressions"
+    ),
+    "cpp-reviewer": (
+        "C++ correctness, ownership and lifetime, RAII, undefined behavior, concurrency hazards, "
+        "ABI/build configuration, CMake/toolchain issues, and test coverage for native code"
+    ),
+    "java-reviewer": (
+        "Java correctness, null-safety, collection and stream usage, concurrency hazards, exception "
+        "boundaries, Maven/Gradle configuration, Spring/JVM runtime risks, and test coverage"
     ),
     "sql-reviewer": (
         "Postgres and Supabase SQL, RLS, migration safety, service-role boundaries, query correctness, "
@@ -697,6 +708,7 @@ def run_reviewers(
     request: str,
     context: str,
     reviewer_modes: dict[str, str] | None = None,
+    enabled_reviewer_ids: list[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     run_dir = PROJECT_ROOT / "logs" / "ui-runs" / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -715,15 +727,20 @@ def run_reviewers(
     reviews: dict[str, dict[str, Any]] = {}
 
     reviewer_modes = reviewer_modes or {}
-    local_reviewers = [
+    selected_reviewers = [
         reviewer_id
         for reviewer_id in REVIEWER_IDS
-        if reviewer_modes.get(reviewer_id, "local") != "cloud"
+        if enabled_reviewer_ids is None or reviewer_id in enabled_reviewer_ids
+    ]
+    local_reviewers = [
+        reviewer_id
+        for reviewer_id in selected_reviewers
+        if reviewer_id not in CLOUD_ONLY_REVIEWER_IDS and reviewer_modes.get(reviewer_id, "local") != "cloud"
     ]
     cloud_reviewers = [
         reviewer_id
-        for reviewer_id in REVIEWER_IDS
-        if reviewer_modes.get(reviewer_id, "local") == "cloud"
+        for reviewer_id in selected_reviewers
+        if reviewer_id in CLOUD_ONLY_REVIEWER_IDS or reviewer_modes.get(reviewer_id, "local") == "cloud"
     ]
 
     for reviewer_id in local_reviewers:
@@ -939,7 +956,26 @@ def file_score(path: Path) -> int:
         score += 60
     if name.lower() in {"readme.md", "agents.md"}:
         score += 35
-    if path.suffix in {".ts", ".tsx", ".vue", ".js", ".jsx", ".py", ".css", ".md", ".json", ".yml", ".yaml"}:
+    if path.suffix in {
+        ".c",
+        ".cc",
+        ".cpp",
+        ".css",
+        ".h",
+        ".hpp",
+        ".java",
+        ".js",
+        ".json",
+        ".jsx",
+        ".kt",
+        ".md",
+        ".py",
+        ".ts",
+        ".tsx",
+        ".vue",
+        ".yaml",
+        ".yml",
+    }:
         score += 20
     if "test" in value.lower() or "spec" in value.lower():
         score += 25
@@ -1147,6 +1183,11 @@ def run_job(run_id: str, payload: dict[str, Any]) -> None:
         request = str(payload.get("request") or "")
         context = str(payload.get("context") or "")
         reviewer_modes = payload.get("reviewerModes") if isinstance(payload.get("reviewerModes"), dict) else None
+        enabled_reviewer_ids = (
+            [str(value) for value in payload.get("enabledReviewerIds")]
+            if isinstance(payload.get("enabledReviewerIds"), list)
+            else None
+        )
         source_model = "Codex" if selected_model == "codex" else "Gemma 4 31B"
         for review_spin in range(1, MAX_REVIEW_SPINS + 1):
             publish(run_id, "orchestration-reviewer", f"review spin {review_spin}/{MAX_REVIEW_SPINS}", "running")
@@ -1158,6 +1199,7 @@ def run_job(run_id: str, payload: dict[str, Any]) -> None:
                 request,
                 context,
                 reviewer_modes,
+                enabled_reviewer_ids,
             )
             failing_reviews = {
                 reviewer_id: review

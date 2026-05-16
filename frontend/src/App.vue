@@ -60,6 +60,18 @@ const agentSeeds: Omit<Agent, 'status' | 'lines' | 'review'>[] = [
     command: 'vue-reviewer adapter',
   },
   {
+    id: 'cpp-reviewer',
+    title: 'C++',
+    role: 'Native correctness, ownership, UB, CMake, and tests',
+    command: 'codex cloud reviewer',
+  },
+  {
+    id: 'java-reviewer',
+    title: 'Java',
+    role: 'JVM correctness, null-safety, concurrency, build, and tests',
+    command: 'codex cloud reviewer',
+  },
+  {
     id: 'sql-reviewer',
     title: 'SQL',
     role: 'Postgres, Supabase, RLS, migration safety',
@@ -137,11 +149,26 @@ const reviewerModes = reactive<Record<string, ReviewerMode>>({
   'react-reviewer': 'local',
   'typescript-reviewer': 'local',
   'vue-reviewer': 'local',
+  'cpp-reviewer': 'cloud',
+  'java-reviewer': 'cloud',
   'sql-reviewer': 'local',
   'docker-ci-reviewer': 'local',
   'orchestration-reviewer': 'local',
   'testing-reviewer': 'local',
 })
+const reviewerEnabled = reactive<Record<string, boolean>>({
+  'python-reviewer': true,
+  'react-reviewer': true,
+  'typescript-reviewer': true,
+  'vue-reviewer': true,
+  'cpp-reviewer': true,
+  'java-reviewer': true,
+  'sql-reviewer': true,
+  'docker-ci-reviewer': true,
+  'orchestration-reviewer': true,
+  'testing-reviewer': true,
+})
+const cloudOnlyReviewers = new Set(['cpp-reviewer', 'java-reviewer'])
 
 const activeAgent = computed(() => agents.find((agent) => agent.id === activeAgentId.value) ?? agents[0])
 const primaryAgents = computed(() => agents.slice(0, 2))
@@ -151,7 +178,8 @@ const selectedPrimaryAgent = computed(
 const reviewerAgents = computed(() => agents.slice(2))
 const localReviewerAgents = computed(() => reviewerAgents.value.filter((agent) => !agent.id.startsWith('codex-')))
 const codexReviewerAgents = computed(() => reviewerAgents.value.filter((agent) => agent.id.startsWith('codex-')))
-const visibleReviewers = computed(() => (runMode.value === 'repo-review' ? codexReviewerAgents.value : localReviewerAgents.value))
+const enabledBuildReviewers = computed(() => localReviewerAgents.value.filter((agent) => reviewerEnabled[agent.id] !== false))
+const visibleReviewers = computed(() => (runMode.value === 'repo-review' ? codexReviewerAgents.value : enabledBuildReviewers.value))
 const visibleAgents = computed(() => [selectedPrimaryAgent.value, ...visibleReviewers.value])
 const completedCount = computed(() => visibleAgents.value.filter((agent) => agent.status === 'done').length)
 const runningCount = computed(() => visibleAgents.value.filter((agent) => agent.status === 'running').length)
@@ -182,8 +210,19 @@ function reviewerMode(agentId: string) {
   return reviewerModes[agentId] ?? 'cloud'
 }
 
+function isCloudOnlyReviewer(agentId: string) {
+  return cloudOnlyReviewers.has(agentId)
+}
+
 function setReviewerMode(agentId: string, mode: ReviewerMode) {
+  if (mode === 'local' && isCloudOnlyReviewer(agentId)) {
+    return
+  }
   reviewerModes[agentId] = mode
+}
+
+function toggleReviewer(agentId: string) {
+  reviewerEnabled[agentId] = reviewerEnabled[agentId] === false
 }
 
 function stamp() {
@@ -264,6 +303,9 @@ async function submitRun() {
         context: repoContext.value,
         mode: runMode.value,
         reviewerModes: { ...reviewerModes },
+        enabledReviewerIds: localReviewerAgents.value
+          .filter((agent) => reviewerEnabled[agent.id] !== false)
+          .map((agent) => agent.id),
       }),
     })
     if (!response.ok) {
@@ -365,6 +407,21 @@ function apiBase() {
               Repo Review
             </button>
           </div>
+          <section v-if="runMode === 'build'" class="reviewer-picker" aria-label="Reviewer panes">
+            <div class="picker-title">
+              <strong>Reviewers</strong>
+              <span>{{ enabledBuildReviewers.length }}/{{ localReviewerAgents.length }}</span>
+            </div>
+            <button
+              v-for="agent in localReviewerAgents"
+              :key="agent.id"
+              type="button"
+              :class="{ selected: reviewerEnabled[agent.id] !== false }"
+              @click="toggleReviewer(agent.id)"
+            >
+              {{ agent.title }}
+            </button>
+          </section>
           <label>
             Repo
             <input
@@ -442,8 +499,14 @@ function apiBase() {
               <strong>{{ agent.title }}</strong>
               <span class="phase" :class="verdictClass(agent)">{{ verdictLabel(agent) }}</span>
             </div>
-            <div v-if="runMode === 'build'" class="reviewer-mode" aria-label="Reviewer model">
+            <div
+              v-if="runMode === 'build'"
+              class="reviewer-mode"
+              :class="{ 'cloud-only': isCloudOnlyReviewer(agent.id) }"
+              aria-label="Reviewer model"
+            >
               <button
+                v-if="!isCloudOnlyReviewer(agent.id)"
                 :class="{ selected: reviewerMode(agent.id) === 'local' }"
                 type="button"
                 @click.stop="setReviewerMode(agent.id, 'local')"

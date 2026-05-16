@@ -101,7 +101,7 @@ h1 {
 
 .request-panel {
   display: grid;
-  grid-template-rows: auto auto auto auto 38px;
+  grid-template-rows: auto auto auto auto auto 38px;
   gap: 10px;
   padding: 10px;
   min-height: 0;
@@ -125,6 +125,51 @@ h1 {
 }
 
 .model-switch button.selected {
+  border-color: #9bd5ef;
+  color: #061015;
+  background: #9bd5ef;
+}
+
+.reviewer-picker {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  min-height: 0;
+}
+
+.picker-title {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: space-between;
+  color: #9fb1bc;
+  font-size: 0.78rem;
+}
+
+.picker-title strong {
+  color: #c7d5de;
+}
+
+.picker-title span {
+  color: #8aa0ad;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+
+.reviewer-picker button {
+  height: 26px;
+  overflow: hidden;
+  border: 1px solid #32424f;
+  border-radius: 4px;
+  color: #8297a4;
+  background: #0b1117;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.reviewer-picker button.selected {
   border-color: #9bd5ef;
   color: #061015;
   background: #9bd5ef;
@@ -273,6 +318,10 @@ code {
   min-width: 0;
 }
 
+.reviewer-mode.cloud-only {
+  grid-template-columns: 1fr;
+}
+
 .reviewer-mode button {
   min-width: 0;
   height: 22px;
@@ -313,7 +362,7 @@ pre {
 .reviewer-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(220px, 1fr));
-  grid-template-rows: minmax(150px, 0.55fr) repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(150px, 0.55fr) repeat(3, minmax(0, 1fr));
   gap: 10px;
   min-height: 0;
 }
