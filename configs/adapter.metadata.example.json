@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "adapter_id": "gemma-4-e4b-python-reviewer-v2-run001-checkpoint20",
+  "base_model": "google/gemma-4-E4B-it",
+  "adapter_path": "outputs/gemma-4-e4b-python-reviewer-v2-lora-run-001-100step/checkpoint-20",
+  "role": "python-reviewer",
+  "created_at": "2026-05-12",
+  "train_data": "data/reviewer_v2_processed/python-reviewer_train.jsonl",
+  "eval_data": "data/reviewer_v2_eval/python-reviewer_eval.jsonl",
+  "eval_result": {
+    "passed": 24,
+    "total": 24,
+    "score": 1.0
+  },
+  "contract": {
+    "verdicts": ["approve", "revise", "block"],
+    "fields": ["verdict", "findings", "missing_checks", "suggested_fix"]
+  },
+  "placement_check": {
+    "language_model_tensors": 516,
+    "vision_tower_tensors": 0,
+    "audio_tower_tensors": 0,
+    "multi_modal_projector_tensors": 0
+  }
+}

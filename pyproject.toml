@@ -37,6 +37,7 @@ dev = [
 scan-repo = "code_assistant_lora.scan_repo:main"
 build-sft = "code_assistant_lora.build_sft:main"
 lora-dashboard = "code_assistant_lora.dashboard:main"
+code-assistant = "code_assistant_lora.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -1,0 +1,4 @@
+{
+  "diff": "diff --git a/app.test.ts b/app.test.ts\n--- a/app.test.ts\n+++ b/app.test.ts\n@@ -1,2 +1,3 @@\n+test.only(\"does the thing\", () => {})\n test(\"keeps coverage\", () => {})\n",
+  "expected_titles": ["Focused test committed"]
+}

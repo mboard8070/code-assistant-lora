@@ -1,8 +1,84 @@
 # code-assistant-LoRA
 
-Utilities for preparing a codebase-specific LoRA dataset for a coding assistant.
+Repo-aware engineering assistant workflows plus utilities for preparing codebase-specific LoRA datasets.
 
-The goal is not to dump a repository directly into training. The goal is to curate examples that teach a model how to work in a repo: conventions, tool patterns, feature-request-to-patch behavior, bug-fix behavior, tests, and explanations.
+The LoRA model is not the whole app. The app is a deterministic workflow around repo scanning, retrieval, patch planning, review, test execution, CI reporting, and adapter metadata. LoRA adapters are used as reasoning/review components inside that workflow.
+
+## App Workflows
+
+The CLI exposes three first-class workflows:
+
+```bash
+code-assistant write --repo . --task "Add support for X"
+code-assistant review --repo . --base origin/main --head HEAD
+code-assistant test --repo . --base origin/main --target changed
+```
+
+### Writing
+
+`write` accepts a repo path, task, and optional constraints file. It retrieves relevant repository context and writes:
+
+```text
+artifacts/code-assistant/write-context.json
+artifacts/code-assistant/patch-plan.md
+```
+
+This is intentionally deterministic first. The retrieved context and patch plan are the boundary where a patch-author model or LoRA-backed assistant can be inserted.
+
+### Review
+
+`review` accepts a branch, commit range, working tree diff, or raw diff file and emits structured findings:
+
+```bash
+code-assistant review --repo . --base origin/main --format json
+code-assistant review --repo . --diff-file patch.diff --format github
+```
+
+The JSON report includes severity, file, line, rationale, and suggested fix. CI can upload `artifacts/code-assistant/review.json` or print GitHub annotations.
+
+### Testing
+
+`test` detects common package managers and test frameworks, then records test results and logs:
+
+```bash
+code-assistant test --repo . --target changed
+code-assistant test --repo . --target changed --dry-run
+```
+
+Reports are written to:
+
+```text
+artifacts/code-assistant/test-report.json
+artifacts/code-assistant/test-*.log
+```
+
+## CI/CD
+
+The repository includes GitHub Actions for:
+
+- linting and unit tests
+- deterministic reviewer checks
+- reviewer regression fixtures
+- code-assistant artifacts for CI review/test output
+
+Workflows:
+
+```text
+.github/workflows/ci.yml
+.github/workflows/reviewer-eval.yml
+```
+
+Regression fixtures live in:
+
+```text
+evals/reviewer_regression/
+```
+
+Adapter metadata should be versioned with the checkpoint being promoted. See:
+
+```text
+configs/adapter.metadata.example.json
+```
 
 ## Workflow
 

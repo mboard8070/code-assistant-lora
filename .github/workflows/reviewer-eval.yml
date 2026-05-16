@@ -1,0 +1,29 @@
+name: Reviewer Regression Evals
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  reviewer-eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install package
+        run: python -m pip install -e ".[dev]"
+
+      - name: Run deterministic review fixtures
+        run: python scripts/run_reviewer_regression.py --fixtures evals/reviewer_regression --out artifacts/reviewer-regression.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reviewer-regression
+          path: artifacts/reviewer-regression.json
