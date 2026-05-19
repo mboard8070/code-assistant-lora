@@ -260,6 +260,6 @@ Avoid:
 - Repeated examples
 - Whole-repo dumps with no task framing
 
-## Interview Framing
+## Design Notes
 
 For a code assistant, retrieval and tools usually matter more than fine-tuning. RAG keeps the assistant grounded in the current repo. LoRA is useful for teaching style, conventions, and repeated task patterns. The strongest system combines repo retrieval, tool access, tests, and optional LoRA.
