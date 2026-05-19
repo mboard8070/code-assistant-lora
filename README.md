@@ -6,6 +6,20 @@ The goal is not to dump a repository directly into training. The goal is to cura
 
 The LoRA model is not the whole app. The app is a deterministic workflow around repo scanning, retrieval, patch planning, review, test execution, CI reporting, and adapter metadata. LoRA adapters are used as reasoning/review components inside that workflow.
 
+## Case Study
+
+**Problem:** General code models often miss local repo conventions, overlook test evidence, and produce generic reviews. This project explores how to make code assistants more reliable by combining deterministic repo workflows, retrieval, test execution, and targeted LoRA reviewers.
+
+**What I built:** A repo-aware assistant toolkit with workflows for patch planning, structured review, changed-file testing, SFT dataset preparation, reviewer evaluation, and CI reporting. The workflow treats fine-tuned adapters as one component inside a larger engineering loop, not as a replacement for retrieval or tests.
+
+**Architecture:** A source repo is scanned into structured chunks, curated examples are converted into train/eval JSONL, adapters are trained for specific review or style tasks, and CI workflows run deterministic review/test checks that emit JSON or GitHub-style findings.
+
+**Technical depth:** The repo includes dataset builders, reviewer SFT preparation, audit scripts, regression evals, Spark-specific setup, a Gradio dashboard, GitHub Actions, Jenkins support, and tests for SFT generation, reviewer-data auditing, and adapter evaluation.
+
+**Proof:** Evaluation fixtures and logs are versioned under `evals/` and `logs/`, with summaries for Python, TypeScript, React, Vue, SQL, Docker/CI, orchestration, and testing reviewer experiments. The repo also includes CI entry points and a `Jenkinsfile` for repeatable checks.
+
+**Tradeoffs:** Retrieval and test execution remain the source of truth. LoRA is used for repeated style and review patterns where smaller specialist models can cheaply flag likely issues before a larger model or human integrates the final change.
+
 ## App Workflows
 
 The CLI exposes three first-class workflows:
